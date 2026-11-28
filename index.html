@@ -5194,11 +5194,33 @@ function extractStrictJsonFromText(rawText){
   return null;
 }
 
+const VISION_MODELS = ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+
+function responseIndicatesMissingImages(parsed, rawReply){
+  if(!parsed || parsed.image_seen !== true) return true;
+  const blob = [
+    rawReply || '',
+    ...(Array.isArray(parsed.warnings) ? parsed.warnings : []),
+    ...((Array.isArray(parsed.positions) ? parsed.positions : []).map(p => p?.note || ''))
+  ].join(' ').toLowerCase();
+  const noImgRe = /(no se han proporcionado im[aá]genes|no se adjunt|sin im[aá]genes|no hay im[aá]genes|no_images_received|no images? (were )?(provided|attached|sent)|missing image)/i;
+  if(noImgRe.test(blob) && (!Array.isArray(parsed.positions) || parsed.positions.length === 0)){
+    return true;
+  }
+  return false;
+}
+
 async function callGeminiVisionForPortfolio(images){
+  const validImgs = (images || []).filter(im => im && typeof im.data === 'string' && im.data.length > 100);
+  if(!validImgs.length){
+    throw new Error('No se pudieron codificar las imágenes seleccionadas.');
+  }
+
   const systemPrompt = `Eres un auditor contable experto en brókers europeos y globales (Trade Republic, Trading 212, MyInvestor, DEGIRO, Interactive Brokers, XTB, Revolut).
 Tu tarea es extraer las posiciones de cartera visibles en las capturas de pantalla con PRECISIÓN QUIRÚRGICA y CERO INVENCIONES.
 
 REGLAS ESTRICTAS (OBLIGATORIAS):
+0. CONTROL DE IMÁGENES: Si NO recibes ninguna imagen adjunta real en este mensaje, devuelve OBLIGATORIAMENTE {"image_seen": false, "broker_detected": null, "positions": [], "cash_available_eur": null, "warnings": ["NO_IMAGES_RECEIVED"]}. Pon "image_seen": true SOLO si ves realmente capturas adjuntas.
 1. FUSIÓN MULTI-CAPTURA (MUY IMPORTANTE EN TRADE REPUBLIC):
    El usuario puede subir varias capturas del MISMO activo (por ejemplo: 1ª captura "Posición" con Total/Acciones/Precio medio de compra, 2ª captura "Información" con el nombre completo, ISIN y Ticker, y/o 3ª captura principal con el precio actual).
    SI varias capturas corresponden al MISMO activo (ej. "MSCI World USD (Acc)" + "UBS Core MSCI World UCITS ETF USD acc"), FUSIÓNALAS EN UNA SOLA ENTRADA combinando: nombre completo, ISIN (12 caracteres), ticker_hint, acciones, precio medio de compra, precio actual y valor actual.
@@ -5218,7 +5240,7 @@ REGLAS ESTRICTAS (OBLIGATORIAS):
 7. Ignora planes de inversión futuros ("en 4 días · Mensual · 280 €") y totales globales como si fueran posiciones.
 8. Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta:
 {
-  "image_seen": true,
+  "image_seen": true | false,
   "broker_detected": "Trade Republic | Trading 212 | MyInvestor | DEGIRO | IBKR | Otro",
   "positions": [
     {
@@ -5241,9 +5263,49 @@ REGLAS ESTRICTAS (OBLIGATORIAS):
   "warnings": []
 }`;
 
-  const userPrompt = `Analiza estas ${images.length} captura(s) de cartera, fusiona capturas que sean del mismo activo (Posición + Información + Gráfico) y devuelve únicamente el JSON estructurado.`;
-  const workerErrs = [];
+  const userPrompt = `Analiza estas ${validImgs.length} captura(s) de cartera adjuntas, fusiona capturas que sean del mismo activo (Posición + Información + Gráfico) y devuelve únicamente el JSON estructurado.`;
+  const errs = [];
 
+  // 1) Si el usuario tiene clave Gemini guardada en el dispositivo, llamar DIRECTO a Gemini Vision REST (garantiza envío de imágenes sin depender de la versión del Worker)
+  if(geminiKey){
+    const userParts = [
+      { text: userPrompt },
+      ...validImgs.map(im => ({ inlineData: { mimeType: im.mimeType, data: im.data } }))
+    ];
+    const bodyObj = {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: 'user', parts: userParts }],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: 2800,
+        responseMimeType: 'application/json'
+      }
+    };
+    for(const model of VISION_MODELS){
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bodyObj) }
+        );
+        const data = await resp.json().catch(() => ({}));
+        if(!resp.ok){
+          errs.push(`${model}: ${data?.error?.message || 'HTTP ' + resp.status}`);
+          continue;
+        }
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const rawReply = parts.filter(p => p && typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();
+        const parsed = extractStrictJsonFromText(rawReply);
+        if(parsed && Array.isArray(parsed.positions) && !responseIndicatesMissingImages(parsed, rawReply)){
+          return { parsed, model };
+        }
+        errs.push(`${model}: respuesta sin imágenes válidas`);
+      } catch(e){
+        errs.push(`${model}: ${e?.message || e}`);
+      }
+    }
+  }
+
+  // 2) Intentar vía Cloudflare Worker (/ai con soporte Vision)
   if(proxyUrl && (workerAiSecretReady || geminiKey)){
     try {
       const headers = { 'Content-Type': 'application/json' };
@@ -5254,68 +5316,26 @@ REGLAS ESTRICTAS (OBLIGATORIAS):
         body: JSON.stringify({
           system: systemPrompt,
           messages: [{ role: 'user', text: userPrompt }],
-          images: images.map(im => ({ mimeType: im.mimeType, data: im.data })),
+          images: validImgs.map(im => ({ mimeType: im.mimeType, data: im.data })),
           jsonMode: true
         })
       });
       const data = await r.json().catch(() => ({}));
       if(r.ok && data.ok && data.reply){
         const parsed = extractStrictJsonFromText(data.reply);
-        if(parsed && parsed.image_seen === true && Array.isArray(parsed.positions)){
+        if(parsed && Array.isArray(parsed.positions) && !responseIndicatesMissingImages(parsed, data.reply)){
           return { parsed, model: data.model || 'worker-vision' };
         }
-        workerErrs.push('Tu Cloudflare Worker aún no reenvía imágenes (inlineData) a Gemini Vision.');
-      } else {
-        workerErrs.push(data.error || `Worker HTTP ${r.status}`);
+        throw new Error('Tu Cloudflare Worker recibió la petición pero NO está reenviando las imágenes a Gemini (solo envía texto). Actualiza el código de tu Worker en Cloudflare o pega tu Gemini API Key en Método.');
       }
+      errs.push(data.error || `Worker HTTP ${r.status}`);
     } catch(e){
-      workerErrs.push(e?.message || 'Error conectando con Worker');
+      if(String(e?.message || '').includes('NO está reenviando')) throw e;
+      errs.push(e?.message || 'Error conectando con Worker');
     }
   }
 
-  if(!geminiKey){
-    const extra = workerErrs.length ? ` (${workerErrs[0]})` : '';
-    throw new Error(`Se necesita Gemini Vision${extra}. Pega tu GEMINI_API_KEY en Método → Conexión Agente Gemini IA, o añade soporte de imágenes en tu Cloudflare Worker.`);
-  }
-
-  const userParts = [
-    { text: userPrompt },
-    ...images.map(im => ({ inline_data: { mime_type: im.mimeType, data: im.data } }))
-  ];
-  const bodyObj = {
-    systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents: [{ role: 'user', parts: userParts }],
-    generationConfig: {
-      temperature: 0.1,
-      maxOutputTokens: 2800,
-      responseMimeType: 'application/json'
-    }
-  };
-
-  let lastErr = workerErrs[0] || 'Sin respuesta de Gemini Vision';
-  for(const model of AGENT_MODELS){
-    try {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bodyObj) }
-      );
-      const data = await resp.json().catch(() => ({}));
-      if(!resp.ok){
-        lastErr = `${model}: ${data?.error?.message || 'HTTP ' + resp.status}`;
-        continue;
-      }
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const rawReply = parts.filter(p => p && typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();
-      const parsed = extractStrictJsonFromText(rawReply);
-      if(parsed && Array.isArray(parsed.positions)){
-        return { parsed, model };
-      }
-      lastErr = `${model}: JSON inválido`;
-    } catch(e){
-      lastErr = `${model}: ${e?.message || e}`;
-    }
-  }
-  throw new Error(lastErr);
+  throw new Error(errs[0] || 'Configura GEMINI_API_KEY en Método → Conexión Agente Gemini IA o actualiza el soporte de imágenes en tu Cloudflare Worker.');
 }
 
 function cleanStockNameTokens(name){
@@ -5682,7 +5702,7 @@ function openPortfolioImportReviewModal(state){
     }).join('') : '<div class="empty">No se detectó ninguna posición en las imágenes. Comprueba que se vean nombres, acciones y precio medio.</div>';
 
     $('mSub').textContent = `IMPORTADOR FOTO · ${esc(state.broker || 'BRÓKER')} · ${esc(state.model || 'GEMINI VISION')}`;
-    $('mTitle').textContent = `${rows.length} posición${rows.length===1?'':'es'} detectada${rows.length===1?'':'s'}`;
+    $('mTitle').textContent = `${rows.length===1 ? '1 posición detectada' : rows.length + ' posiciones detectadas'}`;
     $('mBody').innerHTML = `
       ${thumbsHtml}
       <div class="notice ${badN ? 'warn' : 'good'}" style="margin-top:0">
@@ -5697,7 +5717,7 @@ function openPortfolioImportReviewModal(state){
       <div id="impRowsHost">${rowsHtml}</div>
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         <button class="btn sm" id="impAddRowBtn">+ Fila manual</button>
-        <button class="btn primary" style="flex:1" id="impConfirmBtn" ${checkedValidN===0?'disabled':''}>💾 Guardar ${checkedValidN} posición${checkedValidN===1?'':'es'} en Mi Cartera</button>
+        <button class="btn primary" style="flex:1" id="impConfirmBtn" ${checkedValidN===0?'disabled':''}>💾 Guardar ${checkedValidN===1 ? '1 posición' : checkedValidN + ' posiciones'} en Mi Cartera</button>
       </div>`;
 
     $('impModeMerge').onclick = () => { state.mode = 'merge'; renderReview(); };
@@ -5789,7 +5809,7 @@ function openPortfolioImportReviewModal(state){
       $('detailModal').classList.remove('show');
       renderAll();
       if(proxyUrl) refreshActiveLivePrices(true);
-      toast(`✅ ${toSave.length} posición${toSave.length===1?'':'es'} guardada${toSave.length===1?'':'s'} y sincronizando con BesTrade-DB.`);
+      toast(`✅ ${toSave.length===1 ? '1 posición guardada' : toSave.length + ' posiciones guardadas'} y sincronizando con BesTrade-DB.`);
     };
   };
 
@@ -5798,30 +5818,37 @@ function openPortfolioImportReviewModal(state){
 }
 
 function mergeSplitRawPositions(rawPositions){
-  // Si Gemini devolvió por separado la captura de "Posición" (sin ISIN) y la de "Información" (con ISIN/ticker pero sin acciones), fusionarlas aquí también
+  // Fusiona capturas complementarias del mismo activo (ej. "Posición" + "Información" con ISIN/ticker + gráfico con precio actual)
   const withShares = [];
-  const infoOnly = [];
+  const supplements = [];
   for(const rp of rawPositions){
     if(!rp || typeof rp !== 'object') continue;
     const sh = parseNumLoose(rp.shares);
     if(sh && sh > 0) withShares.push({ ...rp });
-    else if(rp.isin || rp.ticker_hint) infoOnly.push({ ...rp });
-    else withShares.push({ ...rp });
+    else supplements.push({ ...rp });
   }
-  for(const inf of infoOnly){
-    const infTokens = String(inf.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
-    let bestTarget = null, bestOverlap = 0;
+  if(!withShares.length) return supplements;
+
+  for(const sup of supplements){
+    const supTokens = String(sup.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+    const supVal = parseNumLoose(sup.current_value);
+    let bestTarget = null, bestScore = 0;
     for(const target of withShares){
-      if(target.isin && target.ticker_hint) continue;
       const tTokens = String(target.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
-      const ov = tTokens.filter(w => infTokens.includes(w)).length;
-      if(ov > bestOverlap){ bestOverlap = ov; bestTarget = target; }
+      let score = tTokens.filter(w => supTokens.includes(w)).length * 2;
+      const tVal = parseNumLoose(target.current_value);
+      if(supVal && tVal && Math.abs(supVal - tVal) <= Math.max(0.5, tVal * 0.02)) score += 6;
+      if(score > bestScore){ bestScore = score; bestTarget = target; }
     }
-    if(bestTarget && (bestOverlap >= 2 || (withShares.length === 1 && infoOnly.length === 1))){
-      if(!bestTarget.isin && inf.isin) bestTarget.isin = inf.isin;
-      if(!bestTarget.ticker_hint && inf.ticker_hint) bestTarget.ticker_hint = inf.ticker_hint;
-      if(inf.name && inf.name.length > String(bestTarget.name || '').length) bestTarget.name = inf.name;
-      if(inf.asset_type) bestTarget.asset_type = inf.asset_type;
+    if(bestTarget && (bestScore >= 2 || withShares.length === 1)){
+      if(!bestTarget.isin && sup.isin) bestTarget.isin = sup.isin;
+      if(!bestTarget.ticker_hint && sup.ticker_hint) bestTarget.ticker_hint = sup.ticker_hint;
+      if(!bestTarget.current_price && sup.current_price) bestTarget.current_price = sup.current_price;
+      if(!bestTarget.current_value && sup.current_value) bestTarget.current_value = sup.current_value;
+      if(sup.name && sup.name.length > String(bestTarget.name || '').length) bestTarget.name = sup.name;
+      if(sup.asset_type && String(sup.asset_type).toUpperCase() === 'ETF') bestTarget.asset_type = 'ETF';
+    } else if(sup.isin || sup.ticker_hint || parseNumLoose(sup.avg_price)){
+      withShares.push(sup);
     }
   }
   return withShares;
