@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-11-28T12:07:06.192568+00:00",
+  "updated_at": "2026-11-28T12:13:27.863893+00:00",
   "entries": [
     {
       "ticker": "NTES",
@@ -45,7 +45,7 @@
       "last_checked": "2026-11-28",
       "current_status": "GANGA",
       "price_return_pct": -0.0,
-      "last_checked_at": "2026-11-28T12:07:06.192568+00:00",
+      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -108,7 +108,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": -2.0,
-      "last_checked_at": "2026-11-28T12:07:06.192568+00:00",
+      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -171,7 +171,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 0.1,
-      "last_checked_at": "2026-11-28T12:07:06.192568+00:00",
+      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -213,7 +213,7 @@
       "last_price": 246.62,
       "return_pct": 2.2,
       "last_checked": "2026-11-28",
-      "current_status": "ENTRADA_YA",
+      "current_status": "MUY_BUENA",
       "milestones_pct": {
         "d30": null,
         "d90": null,
@@ -234,7 +234,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 2.2,
-      "last_checked_at": "2026-11-28T12:07:06.192568+00:00",
+      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -297,7 +297,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 0.5,
-      "last_checked_at": "2026-11-28T12:07:06.192568+00:00",
+      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -360,7 +360,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 2.1,
-      "last_checked_at": "2026-11-28T12:07:06.192568+00:00",
+      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
