@@ -4020,7 +4020,7 @@ function renderFavsView(){
 
       const rowCls = pv.sig.kind === 'sell' ? 'sell-alert' : pv.sig.kind === 'profit' ? 'profit-alert' : '';
       const pnlCol = pv.pnlPct >= 0 ? '#4ade80' : '#f43f5e';
-      const displayName = pv.c ? pv.c.name : (pv.lq?.name || pos.ticker);
+      const displayName = pv.c ? pv.c.name : (pv.lq?.name || pos.name || pos.ticker);
 
       return `<div class="port-row ${rowCls}">
         <div class="port-top">
@@ -5117,16 +5117,26 @@ function askAgentAboutTicker(ticker, name){
 
 
 /* ===========================
-   IMPORTADOR INTELIGENTE DE CARTERA DESDE FOTOS (GEMINI VISION + VALIDACIÓN MATEMÁTICA)
+   IMPORTADOR INTELIGENTE DE CARTERA DESDE FOTOS (GEMINI VISION + RESOLUCIÓN POR ISIN/PRECIO)
    =========================== */
-const CLEAN_CORP_RE = /\b(inc\.?|corp\.?|corporation|company|co\.?|ltd\.?|limited|plc|n\.v\.?|s\.a\.?|se|ag|nv|holdings?|group|class\s+[a-c]|cl\s+[a-c]|reg\.?\s*shares?|adr|ucits|etf|acc|dist)\b/gi;
+const CLEAN_STOCK_RE = /\b(inc\.?|corp\.?|corporation|company|co\.?|ltd\.?|limited|plc|n\.v\.?|s\.a\.?|se|ag|nv|holdings?|group|class\s+[a-c]|cl\s+[a-c]|reg\.?\s*shares?|adr)\b/gi;
+const ETF_DETECT_RE = /\b(ucits|etf|etc|ishares|vanguard|ubs\s+core|amundi|xtrackers|invesco|spdr|lyxor|wisdomtree|msci\s+world|msci\s+em|msci\s+acwi|msci\s+europe|s&p\s*500|ftse\s+all|stoxx|euro\s*stoxx|nasdaq[\s-]*100|core\s+msci|core\s+s&p|physical\s+gold|all[\s-]*world|small\s+cap|emerging\s+markets)\b|\((acc|dist)\)|\b(acc|dist)\b$/i;
+
+function isLikelyEtfOrEtc(rawPos){
+  const at = String(rawPos?.asset_type || '').trim().toUpperCase();
+  if(at === 'ETF' || at === 'ETC' || at === 'FUND') return true;
+  const name = String(rawPos?.name || '');
+  const isin = String(rawPos?.isin || rawPos?.ticker_hint || '').trim().toUpperCase();
+  if(ETF_DETECT_RE.test(name)) return true;
+  if(/^(IE00|LU0|LU1|LU2|DE000A|XF00)[A-Z0-9]{6,}$/.test(isin) && /\b(world|msci|s&p|ftse|stoxx|nasdaq|gold|bond|index|core|usd|eur|acc|dist|ucits|etf|etc)\b/i.test(name)) return true;
+  return false;
+}
 
 function parseNumLoose(val){
   if(val === null || val === undefined || val === '') return null;
   if(typeof val === 'number') return Number.isFinite(val) ? val : null;
   let s = String(val).trim().replace(/[€$£¥CHFUSDEURGBPCAD\s]/gi, '');
   if(!s) return null;
-  // Formato europeo con miles y coma decimal (ej. 1.234,56)
   if(/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)){
     s = s.replace(/\./g, '').replace(',', '.');
   } else if(/^\d+,\d+$/.test(s)){
@@ -5189,27 +5199,40 @@ async function callGeminiVisionForPortfolio(images){
 Tu tarea es extraer las posiciones de cartera visibles en las capturas de pantalla con PRECISIÓN QUIRÚRGICA y CERO INVENCIONES.
 
 REGLAS ESTRICTAS (OBLIGATORIAS):
-1. NUNCA pongas el precio actual de cotización ("Precio actual", "Cotización", "Precio") en el campo avg_price.
-   avg_price es EXCLUSIVAMENTE el precio medio de compra ("Precio medio", "Buy-in", "Buy in", "Coste medio", "Avg price", "Average price", "Precio de compra").
-2. Si avg_price NO aparece explícitamente en la foto, PERO sí aparecen tanto las acciones (shares) como el importe invertido/coste total (invested_total = "Invertido", "Coste", "Valor de compra", "Buy-in total"), calcula avg_price = invested_total / shares y pon avg_price_source = "derived_from_cost".
-3. Si NO aparece ni el precio medio ni el importe invertido (por ejemplo, la captura solo muestra valor actual y variación), pon avg_price = null y avg_price_source = "missing", explicándolo en "note". JAMÁS inventes ni estimes el precio medio.
-4. Respeta decimales y acciones fraccionadas (ej. "0,4821" -> 0.4821; "1.250,40 €" -> 1250.40). Usa punto decimal en el JSON.
-5. Si el mismo activo aparece en varias capturas (por ejemplo una vista general y una ficha individual), fusiónalo en UNA sola entrada priorizando la captura que muestre los datos exactos (precio medio y acciones).
-6. Ignora totales de cartera, efectivo/cash o rendimientos totales como si fueran acciones. Si ves claramente el efectivo disponible en EUR, ponlo en cash_available_eur; si no, null.
-7. Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta:
+1. FUSIÓN MULTI-CAPTURA (MUY IMPORTANTE EN TRADE REPUBLIC):
+   El usuario puede subir varias capturas del MISMO activo (por ejemplo: 1ª captura "Posición" con Total/Acciones/Precio medio de compra, 2ª captura "Información" con el nombre completo, ISIN y Ticker, y/o 3ª captura principal con el precio actual).
+   SI varias capturas corresponden al MISMO activo (ej. "MSCI World USD (Acc)" + "UBS Core MSCI World UCITS ETF USD acc"), FUSIÓNALAS EN UNA SOLA ENTRADA combinando: nombre completo, ISIN (12 caracteres), ticker_hint, acciones, precio medio de compra, precio actual y valor actual.
+2. NUNCA confundas "Precio actual" con "Precio medio de compra":
+   - avg_price es EXCLUSIVAMENTE el precio medio de compra ("Precio medio de compra", "Precio medio", "Buy-in", "Coste medio", "Avg price").
+   - current_price es el precio actual unitario si aparece visible (ej. "39,547 €").
+   - En Trade Republic, el campo "Total" o "Posición" (ej. "605,08 €") es el VALOR ACTUAL (current_value), NO el importe invertido (invested_total). Solo rellena invested_total si la pantalla dice literalmente "Invertido", "Coste" o "Valor de compra".
+3. DIVISA REAL DE COMPRA:
+   "currency" es SIEMPRE la divisa del precio medio de compra (ej. si dice "39,92 €" -> currency = "EUR").
+   NUNCA uses la moneda base del ETF (ej. "Moneda: USD" en la ficha de Información o "USD" en "MSCI World USD (Acc)") si el precio medio está en euros (€).
+4. TIPO DE ACTIVO Y TICKER/ISIN:
+   - Pon asset_type = "ETF" si es un ETF/ETC/fondo (UCITS, MSCI World, S&P 500, iShares, Vanguard, UBS, Amundi, Xtrackers, Gold, Acc, Dist); pon "STOCK" si es una acción individual.
+   - NO confundas un ETF "MSCI World" con la empresa "MSCI Inc." (ticker MSCI).
+   - Pon el código ISIN de 12 caracteres (ej. "IE00BD4TXV59") en el campo "isin" y el ticker corto (ej. "UETW", "DECK") en "ticker_hint" si aparecen visibles; si no aparecen, pon null.
+5. Si avg_price NO aparece pero sí invested_total y shares, calcula avg_price = invested_total / shares y pon avg_price_source = "derived_from_cost". Si no aparece ninguno, pon avg_price = null y avg_price_source = "missing".
+6. Respeta decimales y acciones fraccionadas (ej. "15,300184" -> 15.300184; "39,92 €" -> 39.92). Usa punto decimal en el JSON.
+7. Ignora planes de inversión futuros ("en 4 días · Mensual · 280 €") y totales globales como si fueran posiciones.
+8. Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta:
 {
   "image_seen": true,
   "broker_detected": "Trade Republic | Trading 212 | MyInvestor | DEGIRO | IBKR | Otro",
   "positions": [
     {
-      "name": "Nombre exacto visible del activo",
-      "ticker_hint": "Ticker o ISIN si aparece visible, o null",
+      "name": "Nombre completo visible del activo",
+      "asset_type": "STOCK | ETF",
+      "isin": "IE00... o null",
+      "ticker_hint": "Ticker corto visible (ej. UETW, DECK) o null",
       "shares": 0.0,
       "avg_price": 0.0,
       "avg_price_source": "explicit | derived_from_cost | missing",
       "currency": "EUR | USD | GBP | CHF | CAD",
-      "invested_total": null,
+      "current_price": null,
       "current_value": null,
+      "invested_total": null,
       "confidence": "high | medium | low",
       "note": ""
     }
@@ -5218,10 +5241,9 @@ REGLAS ESTRICTAS (OBLIGATORIAS):
   "warnings": []
 }`;
 
-  const userPrompt = `Analiza estas ${images.length} captura(s) de cartera y devuelve únicamente el JSON estructurado siguiendo las reglas estrictas.`;
+  const userPrompt = `Analiza estas ${images.length} captura(s) de cartera, fusiona capturas que sean del mismo activo (Posición + Información + Gráfico) y devuelve únicamente el JSON estructurado.`;
   const workerErrs = [];
 
-  // 1) Intentar vía Cloudflare Worker si tiene Secret o Proxy activo
   if(proxyUrl && (workerAiSecretReady || geminiKey)){
     try {
       const headers = { 'Content-Type': 'application/json' };
@@ -5251,7 +5273,6 @@ REGLAS ESTRICTAS (OBLIGATORIAS):
     }
   }
 
-  // 2) Llamada directa a Gemini Vision REST API con clave local (geminiKey)
   if(!geminiKey){
     const extra = workerErrs.length ? ` (${workerErrs[0]})` : '';
     throw new Error(`Se necesita Gemini Vision${extra}. Pega tu GEMINI_API_KEY en Método → Conexión Agente Gemini IA, o añade soporte de imágenes en tu Cloudflare Worker.`);
@@ -5297,95 +5318,213 @@ REGLAS ESTRICTAS (OBLIGATORIAS):
   throw new Error(lastErr);
 }
 
-function cleanCompanyNameTokens(name){
+function cleanStockNameTokens(name){
   return String(name || '')
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(CLEAN_CORP_RE, ' ')
+    .replace(CLEAN_STOCK_RE, ' ')
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .toLowerCase()
     .split(/\s+/)
     .filter(w => w.length >= 2);
 }
 
+function getExpectedPriceEurFromRaw(rawPos){
+  const cur = String(rawPos.currency || 'EUR').trim().toUpperCase().replace('€','EUR').replace('$','USD').replace('£','GBP');
+  const sh = parseNumLoose(rawPos.shares);
+  const cp = parseNumLoose(rawPos.current_price ?? rawPos.currentPrice);
+  const cv = parseNumLoose(rawPos.current_value ?? rawPos.currentValue);
+  const ap = parseNumLoose(rawPos.avg_price ?? rawPos.avgPrice);
+
+  if(cp && cp > 0){
+    const eur = toEur(cp, cur);
+    if(eur && eur > 0) return { eur, isCurrent: true };
+  }
+  if(cv && cv > 0 && sh && sh > 0){
+    const eur = toEur(cv / sh, cur);
+    if(eur && eur > 0) return { eur, isCurrent: true };
+  }
+  if(ap && ap > 0){
+    const eur = toEur(ap, cur);
+    if(eur && eur > 0) return { eur, isCurrent: false };
+  }
+  return { eur: null, isCurrent: false };
+}
+
+function priceRatioAcceptable(candEur, expected){
+  if(!candEur || candEur <= 0 || !expected || !expected.eur || expected.eur <= 0) return true;
+  const ratio = candEur / expected.eur;
+  if(expected.isCurrent){
+    // Cotización actual de la captura vs precio Yahoo: debe encajar con margen razonable (±30%)
+    return ratio >= 0.72 && ratio <= 1.38;
+  }
+  // Solo tenemos precio medio de compra: permitir ganancias/pérdidas amplias pero bloquear errores de activo (ej. 582€ vs 39€)
+  return ratio >= 0.30 && ratio <= 3.20;
+}
+
 async function resolveTickerForImportedRow(rawPos){
   const all = getAllKnownCompanies();
-  const hint = String(rawPos.ticker_hint || '').trim().toUpperCase();
+  const isEtf = isLikelyEtfOrEtc(rawPos);
+  const isinRaw = String(rawPos.isin || '').trim().toUpperCase();
+  const hintRaw = String(rawPos.ticker_hint || '').trim().toUpperCase();
+  const isin = /^[A-Z]{2}[A-Z0-9]{10}$/.test(isinRaw) ? isinRaw : (/^[A-Z]{2}[A-Z0-9]{10}$/.test(hintRaw) ? hintRaw : '');
+  const hint = (/^[A-Z]{2}[A-Z0-9]{10}$/.test(hintRaw) ? '' : hintRaw);
   const name = String(rawPos.name || '').trim();
-  const isIsin = /^[A-Z]{2}[A-Z0-9]{10}$/.test(hint);
+  const cur = String(rawPos.currency || 'EUR').trim().toUpperCase().replace('€','EUR').replace('$','USD').replace('£','GBP');
+  const expected = getExpectedPriceEurFromRaw(rawPos);
 
-  // 1) Coincidencia exacta por ticker en universo local
-  if(hint && !isIsin){
-    const exact = all.find(c => (c.ticker || '').toUpperCase() === hint);
-    if(exact) return { ticker: exact.ticker.toUpperCase(), company: exact, source: 'radar' };
-    const noSuf = all.find(c => (c.ticker || '').toUpperCase().split('.')[0] === hint);
-    if(noSuf) return { ticker: noSuf.ticker.toUpperCase(), company: noSuf, source: 'radar' };
-  }
-
-  // 2) Coincidencia por nombre en universo local
-  const nameTokens = cleanCompanyNameTokens(name);
-  if(nameTokens.length){
-    let best = null, bestScore = 0;
-    const nameNorm = nameTokens.join(' ');
-    for(const c of all){
-      const cTokens = cleanCompanyNameTokens(c.name || '');
-      if(!cTokens.length) continue;
-      const cNorm = cTokens.join(' ');
-      let score = 0;
-      if(cNorm === nameNorm) score = 100;
-      else if(cNorm.startsWith(nameNorm) || nameNorm.startsWith(cNorm)) score = 82;
-      else {
-        const hits = nameTokens.filter(t => cTokens.includes(t)).length;
-        if(hits > 0){
-          score = Math.round((hits / Math.max(nameTokens.length, cTokens.length)) * 75);
-          if(nameTokens[0] === cTokens[0]) score += 12;
+  // 1) SOLO si NO es ETF/ETC, buscar coincidencia estricta en el Radar local (y validar contra el precio esperado)
+  if(!isEtf){
+    let localMatch = null;
+    if(hint){
+      localMatch = all.find(c => (c.ticker || '').toUpperCase() === hint)
+        || all.find(c => (c.ticker || '').toUpperCase().split('.')[0] === hint);
+    }
+    if(!localMatch && name){
+      const nameTokens = cleanStockNameTokens(name);
+      if(nameTokens.length){
+        const nameNorm = nameTokens.join(' ');
+        let best = null, bestScore = 0;
+        for(const c of all){
+          const cTokens = cleanStockNameTokens(c.name || '');
+          if(!cTokens.length) continue;
+          const cNorm = cTokens.join(' ');
+          let score = 0;
+          if(cNorm === nameNorm){
+            score = 100;
+          } else {
+            // Coincidencia bidireccional de tokens (nunca aceptar "msci world" == "msci")
+            const inter = nameTokens.filter(t => cTokens.includes(t)).length;
+            const union = new Set([...nameTokens, ...cTokens]).size;
+            const jaccard = union > 0 ? (inter / union) : 0;
+            if(jaccard >= 0.66) score = Math.round(jaccard * 95);
+          }
+          if(score > bestScore){ bestScore = score; best = c; }
         }
+        if(best && bestScore >= 72) localMatch = best;
       }
-      if(score > bestScore){ bestScore = score; best = c; }
     }
-    if(best && bestScore >= 65){
-      return { ticker: best.ticker.toUpperCase(), company: best, source: 'radar' };
+    if(localMatch){
+      const locEur = toEur(localMatch.price, localMatch.currency);
+      if(priceRatioAcceptable(locEur, expected)){
+        return { ticker: localMatch.ticker.toUpperCase(), company: localMatch, source: 'radar', isEtf: false };
+      }
     }
   }
 
-  // 3) Consulta al buscador mundial del Worker (/search) si está activo (admite ISIN, nombre o ticker)
+  // 2) Recolectar candidatos desde Yahoo Search (/search) + sufijos europeos directos si hay ticker corto (ej. UETW -> UETW.DE)
+  const candMap = new Map();
+  const addCand = (sym, meta = {}) => {
+    const s = String(sym || '').trim().toUpperCase();
+    if(!s || !/^[A-Z0-9.\-^]{1,14}$/.test(s)) return;
+    if(!candMap.has(s)) candMap.set(s, { symbol: s, name: meta.name || '', type: (meta.type || '').toUpperCase(), exchange: meta.exchange || '', priority: meta.priority || 0 });
+    else {
+      const prev = candMap.get(s);
+      prev.priority = Math.max(prev.priority, meta.priority || 0);
+      if(!prev.name && meta.name) prev.name = meta.name;
+      if(!prev.type && meta.type) prev.type = (meta.type || '').toUpperCase();
+    }
+  };
+
+  if(hint){
+    if(hint.includes('.')){
+      addCand(hint, { name, type: isEtf ? 'ETF' : 'EQUITY', priority: 35 });
+    } else if(isEtf || cur === 'EUR' || /^(IE|LU|DE|FR|NL|ES|IT)/.test(isin)){
+      // En Trade Republic / Europa, el ticker sin sufijo (ej. UETW) cotiza normalmente en Xetra (.DE) o Ámsterdam/Milán/París
+      addCand(`${hint}.DE`, { name, type: isEtf ? 'ETF' : 'EQUITY', exchange: 'GER', priority: 32 });
+      addCand(`${hint}.AS`, { name, type: isEtf ? 'ETF' : 'EQUITY', exchange: 'AMS', priority: 26 });
+      addCand(`${hint}.MI`, { name, type: isEtf ? 'ETF' : 'EQUITY', exchange: 'MIL', priority: 24 });
+      addCand(`${hint}.PA`, { name, type: isEtf ? 'ETF' : 'EQUITY', exchange: 'PAR', priority: 24 });
+      addCand(`${hint}.MC`, { name, type: isEtf ? 'ETF' : 'EQUITY', exchange: 'MCE', priority: 22 });
+      addCand(`${hint}.SW`, { name, type: isEtf ? 'ETF' : 'EQUITY', exchange: 'EBS', priority: 18 });
+      addCand(`${hint}.L`,  { name, type: isEtf ? 'ETF' : 'EQUITY', exchange: 'LSE', priority: 16 });
+      addCand(hint, { name, type: isEtf ? 'ETF' : 'EQUITY', priority: 14 });
+    } else {
+      addCand(hint, { name, type: isEtf ? 'ETF' : 'EQUITY', priority: 30 });
+    }
+  }
+
   if(proxyUrl){
     const queries = [];
-    if(hint) queries.push(hint);
-    if(name && name !== hint) queries.push(name);
-    if(nameTokens.length >= 2) queries.push(nameTokens.slice(0, 2).join(' '));
-    for(const q of queries){
+    if(isin) queries.push({ q: isin, prio: 40 });
+    if(hint) queries.push({ q: hint, prio: 28 });
+    if(name && name !== hint) queries.push({ q: name, prio: 22 });
+    if(isEtf && name && !/\bucits\b/i.test(name)){
+      queries.push({ q: `${name.replace(/\((acc|dist)\)/gi, '').trim()} UCITS ETF`, prio: 20 });
+    }
+    for(const item of queries.slice(0, 4)){
       try {
-        const r = await fetch(`${proxyUrl}/search?q=${encodeURIComponent(q)}`, { cache: 'no-store' });
+        const r = await fetch(`${proxyUrl}/search?q=${encodeURIComponent(item.q)}`, { cache: 'no-store' });
         if(!r.ok) continue;
         const data = await r.json();
         const hits = Array.isArray(data?.results) ? data.results : [];
-        const pick = hits.find(h => (h.type || '').toUpperCase() === 'EQUITY' || (h.type || '').toUpperCase() === 'ETF') || hits[0];
-        if(pick && pick.symbol){
-          const sym = pick.symbol.toUpperCase();
-          return { ticker: sym, company: findCompany(sym), matchedName: pick.name || name, source: 'yahoo' };
+        for(const h of hits.slice(0, 8)){
+          const hType = String(h.type || '').toUpperCase();
+          if(isEtf && hType === 'EQUITY') continue; // Nunca mezclar una acción (ej. MSCI Inc.) cuando buscamos un ETF
+          addCand(h.symbol, { name: h.name, type: hType, exchange: h.exchange, priority: item.prio });
         }
       } catch(e){}
     }
   }
 
-  return {
-    ticker: (!isIsin && hint && /^[A-Z0-9.\-]{1,10}$/.test(hint)) ? hint : '',
-    company: null,
-    source: 'manual'
-  };
+  // 3) Comprobar precios en vivo de los candidatos y elegir el que realmente encaja con el precio de la captura
+  const candList = Array.from(candMap.values()).sort((a, b) => b.priority - a.priority).slice(0, 12);
+  if(proxyUrl && candList.length){
+    await fetchLiveQuotes(candList.map(c => c.symbol), true, false);
+    const scored = [];
+    for(const cand of candList){
+      const q = liveQuotes[cand.symbol];
+      if(!q || !Number.isFinite(Number(q.price)) || q.price <= 0) continue;
+      const qEur = toEur(q.price, q.currency || 'EUR');
+      if(!qEur || qEur <= 0) continue;
+      if(!priceRatioAcceptable(qEur, expected)) continue;
+
+      let score = cand.priority;
+      if(expected.eur && expected.eur > 0){
+        const relDiff = Math.abs(qEur - expected.eur) / expected.eur;
+        score += Math.max(0, 100 - relDiff * 220);
+      }
+      if(cur === 'EUR' && String(q.currency || '').toUpperCase() === 'EUR') score += 18;
+      if(/\.(DE|AS|PA|MI|MC)$/i.test(cand.symbol)) score += 10;
+      if(isEtf && (cand.type === 'ETF' || /\b(etf|ucits|msci|s&p|ftse|world|gold)\b/i.test(q.name || cand.name || ''))) score += 14;
+      scored.push({ cand, q, qEur, score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    if(scored.length){
+      const winner = scored[0];
+      return {
+        ticker: winner.cand.symbol,
+        company: findCompany(winner.cand.symbol),
+        matchedName: winner.q.name || winner.cand.name || name,
+        source: 'yahoo',
+        isEtf,
+        priceMatched: true
+      };
+    }
+  }
+
+  // Si no hubo proxy o ningún candidato superó la comprobación de precio, NO asignar un ticker falso
+  if(!proxyUrl && hint){
+    const fallbackSym = (isEtf || cur === 'EUR') && !hint.includes('.') ? `${hint}.DE` : hint;
+    return { ticker: fallbackSym, company: null, source: 'manual', isEtf, priceMatched: false };
+  }
+  return { ticker: '', company: null, source: 'manual', isEtf, priceMatched: false };
 }
 
 function validateImportedRow(row){
   const issues = [];
   let severity = 'ok';
+  let priceMismatchHard = false;
   const tkr = String(row.ticker || '').trim().toUpperCase();
   const avgP = parseNumLoose(row.avgPrice);
   const sh = parseNumLoose(row.shares);
   const inv = parseNumLoose(row.investedTotal);
   const cur = (row.currency || 'EUR').toUpperCase();
+  const expected = getExpectedPriceEurFromRaw(row);
 
   if(!tkr){
-    issues.push('Falta ticker de Yahoo (escríbelo o selecciónalo)');
+    issues.push(row.isEtf && !row.isin
+      ? 'ETF sin ISIN en la foto: sube también la captura de Información o busca el ticker exacto (ej. UETW.DE)'
+      : 'Falta ticker de Yahoo (escríbelo o selecciónalo)');
     severity = 'bad';
   }
   if(sh === null || sh <= 0){
@@ -5397,7 +5536,7 @@ function validateImportedRow(row){
     severity = 'bad';
   }
 
-  // Verificación matemática cruzada: acciones * precio medio ≈ invertido
+  // Verificación matemática cruzada si existe invertido explícito
   let mathVerified = false;
   if(avgP > 0 && sh > 0 && inv > 0){
     const calc = avgP * sh;
@@ -5410,20 +5549,26 @@ function validateImportedRow(row){
     }
   }
 
-  // Control de coherencia frente a cotización actual (detecta coma decimal mal leída o error de divisa)
-  if(tkr && avgP > 0){
+  // Verificación crítica contra cotización real del ticker elegido (bloquea falsos positivos como MSCI Inc. 582€ vs ETF 39€)
+  if(tkr && expected.eur && expected.eur > 0){
     const comp = findCompany(tkr);
     const lq = liveQuotes[tkr];
     const refP = (lq && lq.price > 0) ? lq.price : (comp && comp.price > 0 ? comp.price : null);
     const refCur = (lq?.currency || comp?.currency || cur).toUpperCase();
     if(refP !== null){
-      const avgEur = toEur(avgP, cur);
       const refEur = toEur(refP, refCur);
-      if(avgEur && refEur && refEur > 0){
-        const ratio = avgEur / refEur;
-        if(ratio > 3.5 || ratio < 0.25){
-          issues.push(`Precio medio (${avgEur.toFixed(2)} €) muy alejado de hoy (${refEur.toFixed(2)} €) — revisa coma o divisa`);
-          if(severity === 'ok') severity = 'warn';
+      if(refEur && refEur > 0){
+        const ratio = refEur / expected.eur;
+        if(expected.isCurrent && (ratio > 1.40 || ratio < 0.70)){
+          issues.push(`Ticker incorrecto: ${tkr} cotiza a ${refEur.toFixed(2)} € pero tu captura marca ~${expected.eur.toFixed(2)} €`);
+          severity = 'bad';
+          priceMismatchHard = true;
+        } else if(!expected.isCurrent && (ratio > 3.20 || ratio < 0.30)){
+          issues.push(`Ticker sospechoso: ${tkr} cotiza a ${refEur.toFixed(2)} € frente a tu compra de ${expected.eur.toFixed(2)} € — revisa que sea el activo correcto`);
+          severity = 'bad';
+          priceMismatchHard = true;
+        } else if(expected.isCurrent && ratio >= 0.90 && ratio <= 1.10){
+          mathVerified = true;
         }
       }
     }
@@ -5441,7 +5586,13 @@ function validateImportedRow(row){
     issues.push(row.aiNote);
   }
 
-  return { severity, issues, mathVerified, valid: Boolean(tkr && avgP > 0 && sh > 0) };
+  return {
+    severity,
+    issues,
+    mathVerified,
+    priceMismatchHard,
+    valid: Boolean(tkr && avgP > 0 && sh > 0 && !priceMismatchHard)
+  };
 }
 
 function openPortfolioImportReviewModal(state){
@@ -5475,26 +5626,30 @@ function openPortfolioImportReviewModal(state){
     const rowsHtml = rows.length ? rows.map((r, idx) => {
       const v = assessed[idx];
       const badge = v.severity === 'ok'
-        ? `<span class="pill">${v.mathVerified ? '✓ Cuadra' : '✓ Lista'}</span>`
+        ? `<span class="pill">${v.mathVerified ? '✓ Verificada' : '✓ Lista'}</span>`
         : v.severity === 'warn'
         ? '<span class="pill gold">⚠️ Revisar</span>'
-        : '<span class="pill red">✕ Falta dato</span>';
+        : `<span class="pill red">${v.priceMismatchHard ? '✕ Ticker erróneo' : '✕ Falta dato'}</span>`;
       const srcTag = r.matchSource === 'radar'
         ? '<span style="font-size:10px;color:#60a5fa">· Radar</span>'
         : r.matchSource === 'yahoo'
         ? '<span style="font-size:10px;color:#4ade80">· Yahoo</span>'
         : '';
+      const isinTag = r.isin ? ` <span class="mono" style="font-size:9.5px;color:var(--muted)">${esc(r.isin)}</span>` : '';
+      const etfTag = r.isEtf ? ' <span class="pill blue" style="font-size:8.5px;padding:1.5px 6px">ETF</span>' : '';
+      const lq = r.ticker ? liveQuotes[r.ticker.toUpperCase()] : null;
+      const liveHint = (lq && lq.price > 0) ? `Cotiza hoy: ${fmtEur(lq.price, lq.currency)}` : '';
       const noteCls = v.severity === 'bad' ? 'bad' : v.severity === 'warn' ? 'warn' : '';
       const noteTxt = v.issues.length
         ? v.issues.join(' · ')
-        : (r.investedTotal ? `Invertido en captura: ${Number(r.investedTotal).toFixed(2)} ${r.currency} · Verificado` : 'Datos listos para importar');
+        : ([liveHint, r.currentValue ? `Valor en captura: ${Number(r.currentValue).toFixed(2)} ${r.currency}` : ''].filter(Boolean).join(' · ') || 'Datos listos para importar');
 
       return `<div class="imp-item ${v.severity}" data-imp-row="${idx}">
         <div class="imp-head">
           <div class="imp-head-left">
-            <input type="checkbox" class="imp-chk" data-imp-sel="${idx}" ${r.selected ? 'checked' : ''}>
+            <input type="checkbox" class="imp-chk" data-imp-sel="${idx}" ${r.selected ? 'checked' : ''} ${v.priceMismatchHard ? 'disabled' : ''}>
             <div style="min-width:0">
-              <div style="font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name || r.ticker || 'Nueva posición')} ${srcTag}</div>
+              <div style="font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name || r.ticker || 'Nueva posición')}${etfTag}${isinTag} ${srcTag}</div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
@@ -5505,7 +5660,7 @@ function openPortfolioImportReviewModal(state){
         <div class="imp-grid">
           <div class="ac-wrap">
             <label>Ticker Yahoo</label>
-            <input class="finput" data-imp-f="ticker" data-imp-i="${idx}" autocomplete="off" value="${esc(r.ticker || '')}" placeholder="ej. DECK, ASML.AS">
+            <input class="finput" data-imp-f="ticker" data-imp-i="${idx}" autocomplete="off" value="${esc(r.ticker || '')}" placeholder="ej. UETW.DE, DECK">
           </div>
           <div>
             <label>Precio medio</label>
@@ -5531,7 +5686,7 @@ function openPortfolioImportReviewModal(state){
     $('mBody').innerHTML = `
       ${thumbsHtml}
       <div class="notice ${badN ? 'warn' : 'good'}" style="margin-top:0">
-        <b>Verificación automática:</b> ${okN} listas · ${warnN} con aviso · ${badN} incompletas. Revisa en 3 segundos y confirma.
+        <b>Verificación automática:</b> ${okN} listas · ${warnN} con aviso · ${badN} bloqueadas/incompletas.
       </div>
       ${warnBanner}
       <div class="mode-toggle-row" style="margin-bottom:10px">
@@ -5566,29 +5721,35 @@ function openPortfolioImportReviewModal(state){
       const field = inp.dataset.impF;
       if(field === 'ticker'){
         attachTickerAutocomplete(inp, {
-          onSelect: (item) => {
+          onSelect: async (item) => {
             state.rows[idx].ticker = item.symbol;
             state.rows[idx].name = item.name || state.rows[idx].name;
             state.rows[idx].matchSource = item.inRadar ? 'radar' : 'yahoo';
-            state.rows[idx].selected = true;
+            if(proxyUrl) await fetchLiveQuotes([item.symbol], true, false);
+            state.rows[idx].selected = validateImportedRow(state.rows[idx]).valid;
             renderReview();
           }
         });
       }
-      inp.onchange = () => {
-        if(field === 'ticker') state.rows[idx].ticker = inp.value.trim().toUpperCase();
+      inp.onchange = async () => {
+        if(field === 'ticker'){
+          const sym = inp.value.trim().toUpperCase();
+          state.rows[idx].ticker = sym;
+          if(sym && proxyUrl) await fetchLiveQuotes([sym], true, false);
+        }
         else if(field === 'currency') state.rows[idx].currency = inp.value.trim().toUpperCase();
         else state.rows[idx][field] = parseNumLoose(inp.value);
-        const vNow = validateImportedRow(state.rows[idx]);
-        if(vNow.valid) state.rows[idx].selected = true;
+        state.rows[idx].selected = validateImportedRow(state.rows[idx]).valid;
         renderReview();
       };
     });
 
     $('impAddRowBtn').onclick = () => {
       state.rows.push({
-        name: 'Nueva posición', ticker: '', avgPrice: null, shares: null, currency: 'EUR',
-        investedTotal: null, avgPriceSource: 'explicit', confidence: 'high', aiNote: '',
+        name: 'Nueva posición', ticker: '', isin: '', isEtf: false,
+        avgPrice: null, shares: null, currency: 'EUR',
+        currentPrice: null, currentValue: null, investedTotal: null,
+        avgPriceSource: 'explicit', confidence: 'high', aiNote: '',
         matchSource: 'manual', selected: true
       });
       renderReview();
@@ -5607,11 +5768,18 @@ function openPortfolioImportReviewModal(state){
         const pr = Number(parseNumLoose(r.avgPrice));
         const sh = Number(parseNumLoose(r.shares));
         const cur = (r.currency || 'EUR').toUpperCase();
+        const nm = String(r.name || '').trim();
         const ex = portfolio.find(x => (x.ticker || '').toUpperCase() === tkr);
         if(ex){
           ex.avgPrice = pr; ex.shares = sh; ex.currency = cur; ex.updated_at = nowTs;
+          if(nm) ex.name = nm;
+          if(r.isin) ex.isin = r.isin;
         } else {
-          portfolio.push({ ticker: tkr, avgPrice: pr, shares: sh, currency: cur, updated_at: nowTs });
+          portfolio.push({
+            ticker: tkr, avgPrice: pr, shares: sh, currency: cur, updated_at: nowTs,
+            ...(nm ? { name: nm } : {}),
+            ...(r.isin ? { isin: r.isin } : {})
+          });
         }
       }
       if(state.applyCash && state.cashDetected !== null && state.cashDetected >= 0){
@@ -5629,6 +5797,36 @@ function openPortfolioImportReviewModal(state){
   $('detailModal').classList.add('show');
 }
 
+function mergeSplitRawPositions(rawPositions){
+  // Si Gemini devolvió por separado la captura de "Posición" (sin ISIN) y la de "Información" (con ISIN/ticker pero sin acciones), fusionarlas aquí también
+  const withShares = [];
+  const infoOnly = [];
+  for(const rp of rawPositions){
+    if(!rp || typeof rp !== 'object') continue;
+    const sh = parseNumLoose(rp.shares);
+    if(sh && sh > 0) withShares.push({ ...rp });
+    else if(rp.isin || rp.ticker_hint) infoOnly.push({ ...rp });
+    else withShares.push({ ...rp });
+  }
+  for(const inf of infoOnly){
+    const infTokens = String(inf.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+    let bestTarget = null, bestOverlap = 0;
+    for(const target of withShares){
+      if(target.isin && target.ticker_hint) continue;
+      const tTokens = String(target.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+      const ov = tTokens.filter(w => infTokens.includes(w)).length;
+      if(ov > bestOverlap){ bestOverlap = ov; bestTarget = target; }
+    }
+    if(bestTarget && (bestOverlap >= 2 || (withShares.length === 1 && infoOnly.length === 1))){
+      if(!bestTarget.isin && inf.isin) bestTarget.isin = inf.isin;
+      if(!bestTarget.ticker_hint && inf.ticker_hint) bestTarget.ticker_hint = inf.ticker_hint;
+      if(inf.name && inf.name.length > String(bestTarget.name || '').length) bestTarget.name = inf.name;
+      if(inf.asset_type) bestTarget.asset_type = inf.asset_type;
+    }
+  }
+  return withShares;
+}
+
 async function handlePortfolioPhotoImport(fileList){
   const files = Array.from(fileList || []).filter(f => f && f.type.startsWith('image/')).slice(0, 8);
   if(!files.length){ toast('Selecciona al menos una captura de pantalla.'); return; }
@@ -5638,36 +5836,41 @@ async function handlePortfolioPhotoImport(fileList){
   $('mBody').innerHTML = `
     <div class="notice info">
       <span class="typing-dots"><i></i><i></i><i></i></span>
-      <span style="margin-left:6px">Leyendo precios medios, acciones fraccionadas y resolviendo tickers de Yahoo Finance…</span>
+      <span style="margin-left:6px">Leyendo precios medios, acciones, ISIN y verificando cotización real en Yahoo Finance…</span>
     </div>`;
   $('detailModal').classList.add('show');
 
   try {
     const compressed = await Promise.all(files.map(f => compressImageForVision(f)));
     const { parsed, model } = await callGeminiVisionForPortfolio(compressed);
-    const rawPositions = Array.isArray(parsed.positions) ? parsed.positions : [];
+    const rawPositions = mergeSplitRawPositions(Array.isArray(parsed.positions) ? parsed.positions : []);
 
-    // Resolver tickers en paralelo y deduplicar si la misma acción salió en 2 fotos
     const resolvedRows = [];
     const seenMap = new Map();
     for(const rp of rawPositions){
-      if(!rp || typeof rp !== 'object') continue;
       const resTkr = await resolveTickerForImportedRow(rp);
       let avgP = parseNumLoose(rp.avg_price);
       const sh = parseNumLoose(rp.shares);
       const inv = parseNumLoose(rp.invested_total);
+      const curP = parseNumLoose(rp.current_price);
+      const curV = parseNumLoose(rp.current_value);
       let srcAvg = String(rp.avg_price_source || 'explicit').toLowerCase();
       if((avgP === null || avgP <= 0) && inv > 0 && sh > 0){
         avgP = Number((inv / sh).toFixed(4));
         srcAvg = 'derived_from_cost';
       }
       const cur = String(rp.currency || 'EUR').trim().toUpperCase().replace('€','EUR').replace('$','USD').replace('£','GBP');
+      const isinClean = String(rp.isin || '').trim().toUpperCase();
       const row = {
         name: String(rp.name || resTkr.matchedName || resTkr.company?.name || resTkr.ticker || '').trim(),
         ticker: resTkr.ticker,
+        isin: /^[A-Z]{2}[A-Z0-9]{10}$/.test(isinClean) ? isinClean : '',
+        isEtf: resTkr.isEtf,
         avgPrice: avgP,
         shares: sh,
         currency: ['EUR','USD','GBP','CHF','CAD','JPY'].includes(cur) ? cur : 'EUR',
+        currentPrice: curP,
+        currentValue: curV,
         investedTotal: inv,
         avgPriceSource: srcAvg,
         confidence: String(rp.confidence || 'medium').toLowerCase(),
@@ -5678,12 +5881,11 @@ async function handlePortfolioPhotoImport(fileList){
       const v = validateImportedRow(row);
       row.selected = v.valid;
 
-      const dedupKey = row.ticker || row.name.toLowerCase();
+      const dedupKey = row.ticker || row.isin || row.name.toLowerCase();
       if(dedupKey && seenMap.has(dedupKey)){
         const prevIdx = seenMap.get(dedupKey);
         const prevRow = resolvedRows[prevIdx];
         const prevValid = validateImportedRow(prevRow).valid;
-        // Quedarse con la fila más completa (la que tenga precio medio explícito y acciones)
         if((!prevValid && v.valid) || (row.avgPriceSource === 'explicit' && prevRow.avgPriceSource !== 'explicit')){
           resolvedRows[prevIdx] = row;
         }
@@ -5691,12 +5893,6 @@ async function handlePortfolioPhotoImport(fileList){
         seenMap.set(dedupKey, resolvedRows.length);
         resolvedRows.push(row);
       }
-    }
-
-    // Si el proxy en vivo está activo, pedir cotizaciones rápidas para validar precios medios
-    if(proxyUrl){
-      const syms = resolvedRows.map(r => r.ticker).filter(Boolean);
-      if(syms.length) await fetchLiveQuotes(syms, true, false);
     }
 
     const cashVal = parseNumLoose(parsed.cash_available_eur);
