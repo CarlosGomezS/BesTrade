@@ -1101,6 +1101,29 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
 .hcell span{display:block;font-size:9px;color:var(--muted);text-transform:uppercase}
 .hcell b{display:block;font-size:12px;margin-top:2px;font-variant-numeric:tabular-nums}
 
+/* PHOTO PORTFOLIO IMPORTER */
+.port-action-row{display:grid;grid-template-columns:1.15fr 1fr;gap:7px;margin-bottom:2px}
+@media(max-width:440px){.port-action-row{grid-template-columns:1fr}}
+.imp-item{
+  background:var(--surface-solid);border:1px solid var(--line);border-radius:14px;
+  padding:11px;margin-bottom:9px;transition:border-color .15s;
+}
+.imp-item.ok{border-color:rgba(34,197,94,.32)}
+.imp-item.warn{border-color:rgba(234,179,8,.40);background:rgba(234,179,8,.04)}
+.imp-item.bad{border-color:rgba(244,63,94,.42);background:rgba(244,63,94,.05)}
+.imp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.imp-head-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.imp-chk{width:18px;height:18px;accent-color:#3b82f6;cursor:pointer;flex-shrink:0}
+.imp-grid{display:grid;grid-template-columns:1.05fr .95fr .95fr .72fr;gap:6px}
+@media(max-width:520px){.imp-grid{grid-template-columns:1fr 1fr}}
+.imp-grid label{display:block;font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px}
+.imp-grid .finput{height:35px;font-size:12px;padding:0 8px}
+.imp-note{font-size:11px;color:var(--muted);margin-top:7px;line-height:1.4}
+.imp-note.warn{color:#fde68a}
+.imp-note.bad{color:#fecdd3}
+.imp-thumbs{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px}
+.imp-thumbs img{height:54px;width:auto;border-radius:8px;border:1px solid var(--line2);object-fit:cover}
+
 /* FIREBASE PUSH TOKEN BOX */
 .fcm-token-box{
   display:none;margin-top:8px;padding:9px 11px;border-radius:11px;
@@ -1334,7 +1357,11 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
         <input class="finput" id="portSharesIn" type="number" step="any" placeholder="Acciones">
         <select class="finput" id="portCurIn" style="padding:0 6px"><option value="EUR">EUR</option><option value="USD">USD</option><option value="AUTO">Auto</option><option value="GBP">GBP</option><option value="CHF">CHF</option><option value="CAD">CAD</option></select>
       </div>
-      <button class="btn primary sm full" id="addPortBtn">+ Añadir / Actualizar posición</button>
+      <div class="port-action-row">
+        <button class="btn primary sm" id="addPortBtn">+ Añadir / Actualizar</button>
+        <button class="btn gold sm" id="importPortPhotoBtn">📷 Importar foto(s)</button>
+      </div>
+      <input type="file" id="portPhotoInput" accept="image/*" multiple style="display:none">
       <div id="portfolioSummary"></div>
       <div id="portfolioHost" style="margin-top:10px"></div>
     </div>
@@ -5090,6 +5117,619 @@ function askAgentAboutTicker(ticker, name){
 
 
 /* ===========================
+   IMPORTADOR INTELIGENTE DE CARTERA DESDE FOTOS (GEMINI VISION + VALIDACIÓN MATEMÁTICA)
+   =========================== */
+const CLEAN_CORP_RE = /\b(inc\.?|corp\.?|corporation|company|co\.?|ltd\.?|limited|plc|n\.v\.?|s\.a\.?|se|ag|nv|holdings?|group|class\s+[a-c]|cl\s+[a-c]|reg\.?\s*shares?|adr|ucits|etf|acc|dist)\b/gi;
+
+function parseNumLoose(val){
+  if(val === null || val === undefined || val === '') return null;
+  if(typeof val === 'number') return Number.isFinite(val) ? val : null;
+  let s = String(val).trim().replace(/[€$£¥CHFUSDEURGBPCAD\s]/gi, '');
+  if(!s) return null;
+  // Formato europeo con miles y coma decimal (ej. 1.234,56)
+  if(/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)){
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else if(/^\d+,\d+$/.test(s)){
+    s = s.replace(',', '.');
+  } else if(/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)){
+    s = s.replace(/,/g, '');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function compressImageForVision(file, maxSide = 1600, quality = 0.86){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`No se pudo leer ${file.name}`));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error(`Imagen no válida: ${file.name}`));
+      img.onload = () => {
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        const scale = Math.min(1, maxSide / Math.max(w, h, 1));
+        w = Math.max(1, Math.round(w * scale));
+        h = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const base64 = dataUrl.split(',')[1] || '';
+        resolve({ mimeType: 'image/jpeg', data: base64, thumbUrl: dataUrl, name: file.name });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function extractStrictJsonFromText(rawText){
+  const s = String(rawText || '').trim();
+  if(!s) return null;
+  try { return JSON.parse(s); } catch(e){}
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if(fence && fence[1]){
+    try { return JSON.parse(fence[1].trim()); } catch(e){}
+  }
+  const first = s.indexOf('{');
+  const last = s.lastIndexOf('}');
+  if(first !== -1 && last > first){
+    try { return JSON.parse(s.slice(first, last + 1)); } catch(e){}
+  }
+  return null;
+}
+
+async function callGeminiVisionForPortfolio(images){
+  const systemPrompt = `Eres un auditor contable experto en brókers europeos y globales (Trade Republic, Trading 212, MyInvestor, DEGIRO, Interactive Brokers, XTB, Revolut).
+Tu tarea es extraer las posiciones de cartera visibles en las capturas de pantalla con PRECISIÓN QUIRÚRGICA y CERO INVENCIONES.
+
+REGLAS ESTRICTAS (OBLIGATORIAS):
+1. NUNCA pongas el precio actual de cotización ("Precio actual", "Cotización", "Precio") en el campo avg_price.
+   avg_price es EXCLUSIVAMENTE el precio medio de compra ("Precio medio", "Buy-in", "Buy in", "Coste medio", "Avg price", "Average price", "Precio de compra").
+2. Si avg_price NO aparece explícitamente en la foto, PERO sí aparecen tanto las acciones (shares) como el importe invertido/coste total (invested_total = "Invertido", "Coste", "Valor de compra", "Buy-in total"), calcula avg_price = invested_total / shares y pon avg_price_source = "derived_from_cost".
+3. Si NO aparece ni el precio medio ni el importe invertido (por ejemplo, la captura solo muestra valor actual y variación), pon avg_price = null y avg_price_source = "missing", explicándolo en "note". JAMÁS inventes ni estimes el precio medio.
+4. Respeta decimales y acciones fraccionadas (ej. "0,4821" -> 0.4821; "1.250,40 €" -> 1250.40). Usa punto decimal en el JSON.
+5. Si el mismo activo aparece en varias capturas (por ejemplo una vista general y una ficha individual), fusiónalo en UNA sola entrada priorizando la captura que muestre los datos exactos (precio medio y acciones).
+6. Ignora totales de cartera, efectivo/cash o rendimientos totales como si fueran acciones. Si ves claramente el efectivo disponible en EUR, ponlo en cash_available_eur; si no, null.
+7. Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta:
+{
+  "image_seen": true,
+  "broker_detected": "Trade Republic | Trading 212 | MyInvestor | DEGIRO | IBKR | Otro",
+  "positions": [
+    {
+      "name": "Nombre exacto visible del activo",
+      "ticker_hint": "Ticker o ISIN si aparece visible, o null",
+      "shares": 0.0,
+      "avg_price": 0.0,
+      "avg_price_source": "explicit | derived_from_cost | missing",
+      "currency": "EUR | USD | GBP | CHF | CAD",
+      "invested_total": null,
+      "current_value": null,
+      "confidence": "high | medium | low",
+      "note": ""
+    }
+  ],
+  "cash_available_eur": null,
+  "warnings": []
+}`;
+
+  const userPrompt = `Analiza estas ${images.length} captura(s) de cartera y devuelve únicamente el JSON estructurado siguiendo las reglas estrictas.`;
+  const workerErrs = [];
+
+  // 1) Intentar vía Cloudflare Worker si tiene Secret o Proxy activo
+  if(proxyUrl && (workerAiSecretReady || geminiKey)){
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if(geminiKey) headers['X-Gemini-Key'] = geminiKey;
+      const r = await fetch(`${proxyUrl}/ai`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          system: systemPrompt,
+          messages: [{ role: 'user', text: userPrompt }],
+          images: images.map(im => ({ mimeType: im.mimeType, data: im.data })),
+          jsonMode: true
+        })
+      });
+      const data = await r.json().catch(() => ({}));
+      if(r.ok && data.ok && data.reply){
+        const parsed = extractStrictJsonFromText(data.reply);
+        if(parsed && parsed.image_seen === true && Array.isArray(parsed.positions)){
+          return { parsed, model: data.model || 'worker-vision' };
+        }
+        workerErrs.push('Tu Cloudflare Worker aún no reenvía imágenes (inlineData) a Gemini Vision.');
+      } else {
+        workerErrs.push(data.error || `Worker HTTP ${r.status}`);
+      }
+    } catch(e){
+      workerErrs.push(e?.message || 'Error conectando con Worker');
+    }
+  }
+
+  // 2) Llamada directa a Gemini Vision REST API con clave local (geminiKey)
+  if(!geminiKey){
+    const extra = workerErrs.length ? ` (${workerErrs[0]})` : '';
+    throw new Error(`Se necesita Gemini Vision${extra}. Pega tu GEMINI_API_KEY en Método → Conexión Agente Gemini IA, o añade soporte de imágenes en tu Cloudflare Worker.`);
+  }
+
+  const userParts = [
+    { text: userPrompt },
+    ...images.map(im => ({ inline_data: { mime_type: im.mimeType, data: im.data } }))
+  ];
+  const bodyObj = {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: userParts }],
+    generationConfig: {
+      temperature: 0.1,
+      maxOutputTokens: 2800,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  let lastErr = workerErrs[0] || 'Sin respuesta de Gemini Vision';
+  for(const model of AGENT_MODELS){
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bodyObj) }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if(!resp.ok){
+        lastErr = `${model}: ${data?.error?.message || 'HTTP ' + resp.status}`;
+        continue;
+      }
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const rawReply = parts.filter(p => p && typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();
+      const parsed = extractStrictJsonFromText(rawReply);
+      if(parsed && Array.isArray(parsed.positions)){
+        return { parsed, model };
+      }
+      lastErr = `${model}: JSON inválido`;
+    } catch(e){
+      lastErr = `${model}: ${e?.message || e}`;
+    }
+  }
+  throw new Error(lastErr);
+}
+
+function cleanCompanyNameTokens(name){
+  return String(name || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(CLEAN_CORP_RE, ' ')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(w => w.length >= 2);
+}
+
+async function resolveTickerForImportedRow(rawPos){
+  const all = getAllKnownCompanies();
+  const hint = String(rawPos.ticker_hint || '').trim().toUpperCase();
+  const name = String(rawPos.name || '').trim();
+  const isIsin = /^[A-Z]{2}[A-Z0-9]{10}$/.test(hint);
+
+  // 1) Coincidencia exacta por ticker en universo local
+  if(hint && !isIsin){
+    const exact = all.find(c => (c.ticker || '').toUpperCase() === hint);
+    if(exact) return { ticker: exact.ticker.toUpperCase(), company: exact, source: 'radar' };
+    const noSuf = all.find(c => (c.ticker || '').toUpperCase().split('.')[0] === hint);
+    if(noSuf) return { ticker: noSuf.ticker.toUpperCase(), company: noSuf, source: 'radar' };
+  }
+
+  // 2) Coincidencia por nombre en universo local
+  const nameTokens = cleanCompanyNameTokens(name);
+  if(nameTokens.length){
+    let best = null, bestScore = 0;
+    const nameNorm = nameTokens.join(' ');
+    for(const c of all){
+      const cTokens = cleanCompanyNameTokens(c.name || '');
+      if(!cTokens.length) continue;
+      const cNorm = cTokens.join(' ');
+      let score = 0;
+      if(cNorm === nameNorm) score = 100;
+      else if(cNorm.startsWith(nameNorm) || nameNorm.startsWith(cNorm)) score = 82;
+      else {
+        const hits = nameTokens.filter(t => cTokens.includes(t)).length;
+        if(hits > 0){
+          score = Math.round((hits / Math.max(nameTokens.length, cTokens.length)) * 75);
+          if(nameTokens[0] === cTokens[0]) score += 12;
+        }
+      }
+      if(score > bestScore){ bestScore = score; best = c; }
+    }
+    if(best && bestScore >= 65){
+      return { ticker: best.ticker.toUpperCase(), company: best, source: 'radar' };
+    }
+  }
+
+  // 3) Consulta al buscador mundial del Worker (/search) si está activo (admite ISIN, nombre o ticker)
+  if(proxyUrl){
+    const queries = [];
+    if(hint) queries.push(hint);
+    if(name && name !== hint) queries.push(name);
+    if(nameTokens.length >= 2) queries.push(nameTokens.slice(0, 2).join(' '));
+    for(const q of queries){
+      try {
+        const r = await fetch(`${proxyUrl}/search?q=${encodeURIComponent(q)}`, { cache: 'no-store' });
+        if(!r.ok) continue;
+        const data = await r.json();
+        const hits = Array.isArray(data?.results) ? data.results : [];
+        const pick = hits.find(h => (h.type || '').toUpperCase() === 'EQUITY' || (h.type || '').toUpperCase() === 'ETF') || hits[0];
+        if(pick && pick.symbol){
+          const sym = pick.symbol.toUpperCase();
+          return { ticker: sym, company: findCompany(sym), matchedName: pick.name || name, source: 'yahoo' };
+        }
+      } catch(e){}
+    }
+  }
+
+  return {
+    ticker: (!isIsin && hint && /^[A-Z0-9.\-]{1,10}$/.test(hint)) ? hint : '',
+    company: null,
+    source: 'manual'
+  };
+}
+
+function validateImportedRow(row){
+  const issues = [];
+  let severity = 'ok';
+  const tkr = String(row.ticker || '').trim().toUpperCase();
+  const avgP = parseNumLoose(row.avgPrice);
+  const sh = parseNumLoose(row.shares);
+  const inv = parseNumLoose(row.investedTotal);
+  const cur = (row.currency || 'EUR').toUpperCase();
+
+  if(!tkr){
+    issues.push('Falta ticker de Yahoo (escríbelo o selecciónalo)');
+    severity = 'bad';
+  }
+  if(sh === null || sh <= 0){
+    issues.push('Falta número de acciones válido');
+    severity = 'bad';
+  }
+  if(avgP === null || avgP <= 0){
+    issues.push('No aparece precio medio en la captura (introdúcelo manualmente)');
+    severity = 'bad';
+  }
+
+  // Verificación matemática cruzada: acciones * precio medio ≈ invertido
+  let mathVerified = false;
+  if(avgP > 0 && sh > 0 && inv > 0){
+    const calc = avgP * sh;
+    const relErr = Math.abs(calc - inv) / inv;
+    if(relErr <= 0.03){
+      mathVerified = true;
+    } else {
+      issues.push(`Descuadre: ${sh} × ${avgP.toFixed(2)} = ${calc.toFixed(2)} ≠ invertido ${inv.toFixed(2)} ${cur}`);
+      if(severity === 'ok') severity = 'warn';
+    }
+  }
+
+  // Control de coherencia frente a cotización actual (detecta coma decimal mal leída o error de divisa)
+  if(tkr && avgP > 0){
+    const comp = findCompany(tkr);
+    const lq = liveQuotes[tkr];
+    const refP = (lq && lq.price > 0) ? lq.price : (comp && comp.price > 0 ? comp.price : null);
+    const refCur = (lq?.currency || comp?.currency || cur).toUpperCase();
+    if(refP !== null){
+      const avgEur = toEur(avgP, cur);
+      const refEur = toEur(refP, refCur);
+      if(avgEur && refEur && refEur > 0){
+        const ratio = avgEur / refEur;
+        if(ratio > 3.5 || ratio < 0.25){
+          issues.push(`Precio medio (${avgEur.toFixed(2)} €) muy alejado de hoy (${refEur.toFixed(2)} €) — revisa coma o divisa`);
+          if(severity === 'ok') severity = 'warn';
+        }
+      }
+    }
+  }
+
+  if(row.avgPriceSource === 'derived_from_cost'){
+    issues.push('Precio medio calculado como Invertido ÷ Acciones');
+    if(severity === 'ok') severity = 'warn';
+  }
+  if(row.confidence === 'low' && severity === 'ok'){
+    issues.push('Confianza OCR baja: comprueba las cifras');
+    severity = 'warn';
+  }
+  if(row.aiNote){
+    issues.push(row.aiNote);
+  }
+
+  return { severity, issues, mathVerified, valid: Boolean(tkr && avgP > 0 && sh > 0) };
+}
+
+function openPortfolioImportReviewModal(state){
+  const renderReview = () => {
+    const rows = state.rows;
+    let okN = 0, warnN = 0, badN = 0, checkedValidN = 0;
+    const assessed = rows.map(r => {
+      const v = validateImportedRow(r);
+      if(v.severity === 'ok') okN++;
+      else if(v.severity === 'warn') warnN++;
+      else badN++;
+      if(r.selected && v.valid) checkedValidN++;
+      return v;
+    });
+
+    const thumbsHtml = state.thumbs.length
+      ? `<div class="imp-thumbs">${state.thumbs.map(u => `<img src="${u}" alt="Captura">`).join('')}</div>`
+      : '';
+
+    const cashSuggestHtml = (state.cashDetected !== null && state.cashDetected >= 0)
+      ? `<label style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:rgba(59,130,246,.08);border:1px solid rgba(59,130,246,.28);font-size:12px;margin-bottom:10px;cursor:pointer">
+          <input type="checkbox" class="imp-chk" id="impApplyCashChk" ${state.applyCash ? 'checked' : ''}>
+          <span>Efectivo detectado en la captura: <b>${state.cashDetected.toFixed(2)} €</b> — marcar para actualizar también el Bote de Pólvora Seca</span>
+        </label>`
+      : '';
+
+    const warnBanner = (state.globalWarnings && state.globalWarnings.length)
+      ? `<div class="notice warn" style="margin-bottom:9px">⚠️ ${state.globalWarnings.map(esc).join('<br>⚠️ ')}</div>`
+      : '';
+
+    const rowsHtml = rows.length ? rows.map((r, idx) => {
+      const v = assessed[idx];
+      const badge = v.severity === 'ok'
+        ? `<span class="pill">${v.mathVerified ? '✓ Cuadra' : '✓ Lista'}</span>`
+        : v.severity === 'warn'
+        ? '<span class="pill gold">⚠️ Revisar</span>'
+        : '<span class="pill red">✕ Falta dato</span>';
+      const srcTag = r.matchSource === 'radar'
+        ? '<span style="font-size:10px;color:#60a5fa">· Radar</span>'
+        : r.matchSource === 'yahoo'
+        ? '<span style="font-size:10px;color:#4ade80">· Yahoo</span>'
+        : '';
+      const noteCls = v.severity === 'bad' ? 'bad' : v.severity === 'warn' ? 'warn' : '';
+      const noteTxt = v.issues.length
+        ? v.issues.join(' · ')
+        : (r.investedTotal ? `Invertido en captura: ${Number(r.investedTotal).toFixed(2)} ${r.currency} · Verificado` : 'Datos listos para importar');
+
+      return `<div class="imp-item ${v.severity}" data-imp-row="${idx}">
+        <div class="imp-head">
+          <div class="imp-head-left">
+            <input type="checkbox" class="imp-chk" data-imp-sel="${idx}" ${r.selected ? 'checked' : ''}>
+            <div style="min-width:0">
+              <div style="font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name || r.ticker || 'Nueva posición')} ${srcTag}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            ${badge}
+            <button class="icon-btn" style="width:26px;height:26px;font-size:12px" data-imp-del="${idx}" title="Quitar fila">✕</button>
+          </div>
+        </div>
+        <div class="imp-grid">
+          <div class="ac-wrap">
+            <label>Ticker Yahoo</label>
+            <input class="finput" data-imp-f="ticker" data-imp-i="${idx}" autocomplete="off" value="${esc(r.ticker || '')}" placeholder="ej. DECK, ASML.AS">
+          </div>
+          <div>
+            <label>Precio medio</label>
+            <input class="finput" data-imp-f="avgPrice" data-imp-i="${idx}" type="number" step="any" value="${r.avgPrice !== null && r.avgPrice !== undefined ? esc(r.avgPrice) : ''}" placeholder="0.00">
+          </div>
+          <div>
+            <label>Acciones</label>
+            <input class="finput" data-imp-f="shares" data-imp-i="${idx}" type="number" step="any" value="${r.shares !== null && r.shares !== undefined ? esc(r.shares) : ''}" placeholder="0.0000">
+          </div>
+          <div>
+            <label>Divisa</label>
+            <select class="finput" data-imp-f="currency" data-imp-i="${idx}">
+              ${['EUR','USD','GBP','CHF','CAD','JPY'].map(c => `<option value="${c}" ${(r.currency||'EUR')===c?'selected':''}>${c}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="imp-note ${noteCls}">${esc(noteTxt)}</div>
+      </div>`;
+    }).join('') : '<div class="empty">No se detectó ninguna posición en las imágenes. Comprueba que se vean nombres, acciones y precio medio.</div>';
+
+    $('mSub').textContent = `IMPORTADOR FOTO · ${esc(state.broker || 'BRÓKER')} · ${esc(state.model || 'GEMINI VISION')}`;
+    $('mTitle').textContent = `${rows.length} posición${rows.length===1?'':'es'} detectada${rows.length===1?'':'s'}`;
+    $('mBody').innerHTML = `
+      ${thumbsHtml}
+      <div class="notice ${badN ? 'warn' : 'good'}" style="margin-top:0">
+        <b>Verificación automática:</b> ${okN} listas · ${warnN} con aviso · ${badN} incompletas. Revisa en 3 segundos y confirma.
+      </div>
+      ${warnBanner}
+      <div class="mode-toggle-row" style="margin-bottom:10px">
+        <button class="mtog ${state.mode==='merge'?'active':''}" id="impModeMerge">Añadir / Actualizar cartera</button>
+        <button class="mtog ${state.mode==='replace'?'active':''}" id="impModeReplace">Reemplazar toda la cartera</button>
+      </div>
+      ${cashSuggestHtml}
+      <div id="impRowsHost">${rowsHtml}</div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button class="btn sm" id="impAddRowBtn">+ Fila manual</button>
+        <button class="btn primary" style="flex:1" id="impConfirmBtn" ${checkedValidN===0?'disabled':''}>💾 Guardar ${checkedValidN} posición${checkedValidN===1?'':'es'} en Mi Cartera</button>
+      </div>`;
+
+    $('impModeMerge').onclick = () => { state.mode = 'merge'; renderReview(); };
+    $('impModeReplace').onclick = () => { state.mode = 'replace'; renderReview(); };
+    if($('impApplyCashChk')) $('impApplyCashChk').onchange = (e) => { state.applyCash = !!e.target.checked; };
+
+    $('impRowsHost').querySelectorAll('[data-imp-sel]').forEach(chk => {
+      chk.onchange = () => {
+        state.rows[Number(chk.dataset.impSel)].selected = !!chk.checked;
+        renderReview();
+      };
+    });
+    $('impRowsHost').querySelectorAll('[data-imp-del]').forEach(btn => {
+      btn.onclick = () => {
+        state.rows.splice(Number(btn.dataset.impDel), 1);
+        renderReview();
+      };
+    });
+    $('impRowsHost').querySelectorAll('[data-imp-f]').forEach(inp => {
+      const idx = Number(inp.dataset.impI);
+      const field = inp.dataset.impF;
+      if(field === 'ticker'){
+        attachTickerAutocomplete(inp, {
+          onSelect: (item) => {
+            state.rows[idx].ticker = item.symbol;
+            state.rows[idx].name = item.name || state.rows[idx].name;
+            state.rows[idx].matchSource = item.inRadar ? 'radar' : 'yahoo';
+            state.rows[idx].selected = true;
+            renderReview();
+          }
+        });
+      }
+      inp.onchange = () => {
+        if(field === 'ticker') state.rows[idx].ticker = inp.value.trim().toUpperCase();
+        else if(field === 'currency') state.rows[idx].currency = inp.value.trim().toUpperCase();
+        else state.rows[idx][field] = parseNumLoose(inp.value);
+        const vNow = validateImportedRow(state.rows[idx]);
+        if(vNow.valid) state.rows[idx].selected = true;
+        renderReview();
+      };
+    });
+
+    $('impAddRowBtn').onclick = () => {
+      state.rows.push({
+        name: 'Nueva posición', ticker: '', avgPrice: null, shares: null, currency: 'EUR',
+        investedTotal: null, avgPriceSource: 'explicit', confidence: 'high', aiNote: '',
+        matchSource: 'manual', selected: true
+      });
+      renderReview();
+    };
+
+    $('impConfirmBtn').onclick = () => {
+      const toSave = state.rows.filter(r => r.selected && validateImportedRow(r).valid);
+      if(!toSave.length){ toast('No hay posiciones válidas seleccionadas.'); return; }
+      if(state.mode === 'replace' && portfolio.length > 0){
+        if(!confirm(`Esto reemplazará tus ${portfolio.length} posiciones actuales por estas ${toSave.length}. ¿Continuar?`)) return;
+        portfolio = [];
+      }
+      const nowTs = Date.now();
+      for(const r of toSave){
+        const tkr = String(r.ticker).trim().toUpperCase();
+        const pr = Number(parseNumLoose(r.avgPrice));
+        const sh = Number(parseNumLoose(r.shares));
+        const cur = (r.currency || 'EUR').toUpperCase();
+        const ex = portfolio.find(x => (x.ticker || '').toUpperCase() === tkr);
+        if(ex){
+          ex.avgPrice = pr; ex.shares = sh; ex.currency = cur; ex.updated_at = nowTs;
+        } else {
+          portfolio.push({ ticker: tkr, avgPrice: pr, shares: sh, currency: cur, updated_at: nowTs });
+        }
+      }
+      if(state.applyCash && state.cashDetected !== null && state.cashDetected >= 0){
+        cashPot = Math.round(state.cashDetected * 100) / 100;
+      }
+      saveLocalUserState(true);
+      $('detailModal').classList.remove('show');
+      renderAll();
+      if(proxyUrl) refreshActiveLivePrices(true);
+      toast(`✅ ${toSave.length} posición${toSave.length===1?'':'es'} guardada${toSave.length===1?'':'s'} y sincronizando con BesTrade-DB.`);
+    };
+  };
+
+  renderReview();
+  $('detailModal').classList.add('show');
+}
+
+async function handlePortfolioPhotoImport(fileList){
+  const files = Array.from(fileList || []).filter(f => f && f.type.startsWith('image/')).slice(0, 8);
+  if(!files.length){ toast('Selecciona al menos una captura de pantalla.'); return; }
+
+  $('mSub').textContent = 'IMPORTADOR FOTO · GEMINI VISION';
+  $('mTitle').textContent = `Analizando ${files.length} captura${files.length===1?'':'s'}…`;
+  $('mBody').innerHTML = `
+    <div class="notice info">
+      <span class="typing-dots"><i></i><i></i><i></i></span>
+      <span style="margin-left:6px">Leyendo precios medios, acciones fraccionadas y resolviendo tickers de Yahoo Finance…</span>
+    </div>`;
+  $('detailModal').classList.add('show');
+
+  try {
+    const compressed = await Promise.all(files.map(f => compressImageForVision(f)));
+    const { parsed, model } = await callGeminiVisionForPortfolio(compressed);
+    const rawPositions = Array.isArray(parsed.positions) ? parsed.positions : [];
+
+    // Resolver tickers en paralelo y deduplicar si la misma acción salió en 2 fotos
+    const resolvedRows = [];
+    const seenMap = new Map();
+    for(const rp of rawPositions){
+      if(!rp || typeof rp !== 'object') continue;
+      const resTkr = await resolveTickerForImportedRow(rp);
+      let avgP = parseNumLoose(rp.avg_price);
+      const sh = parseNumLoose(rp.shares);
+      const inv = parseNumLoose(rp.invested_total);
+      let srcAvg = String(rp.avg_price_source || 'explicit').toLowerCase();
+      if((avgP === null || avgP <= 0) && inv > 0 && sh > 0){
+        avgP = Number((inv / sh).toFixed(4));
+        srcAvg = 'derived_from_cost';
+      }
+      const cur = String(rp.currency || 'EUR').trim().toUpperCase().replace('€','EUR').replace('$','USD').replace('£','GBP');
+      const row = {
+        name: String(rp.name || resTkr.matchedName || resTkr.company?.name || resTkr.ticker || '').trim(),
+        ticker: resTkr.ticker,
+        avgPrice: avgP,
+        shares: sh,
+        currency: ['EUR','USD','GBP','CHF','CAD','JPY'].includes(cur) ? cur : 'EUR',
+        investedTotal: inv,
+        avgPriceSource: srcAvg,
+        confidence: String(rp.confidence || 'medium').toLowerCase(),
+        aiNote: String(rp.note || '').trim(),
+        matchSource: resTkr.source,
+        selected: false
+      };
+      const v = validateImportedRow(row);
+      row.selected = v.valid;
+
+      const dedupKey = row.ticker || row.name.toLowerCase();
+      if(dedupKey && seenMap.has(dedupKey)){
+        const prevIdx = seenMap.get(dedupKey);
+        const prevRow = resolvedRows[prevIdx];
+        const prevValid = validateImportedRow(prevRow).valid;
+        // Quedarse con la fila más completa (la que tenga precio medio explícito y acciones)
+        if((!prevValid && v.valid) || (row.avgPriceSource === 'explicit' && prevRow.avgPriceSource !== 'explicit')){
+          resolvedRows[prevIdx] = row;
+        }
+      } else {
+        seenMap.set(dedupKey, resolvedRows.length);
+        resolvedRows.push(row);
+      }
+    }
+
+    // Si el proxy en vivo está activo, pedir cotizaciones rápidas para validar precios medios
+    if(proxyUrl){
+      const syms = resolvedRows.map(r => r.ticker).filter(Boolean);
+      if(syms.length) await fetchLiveQuotes(syms, true, false);
+    }
+
+    const cashVal = parseNumLoose(parsed.cash_available_eur);
+    openPortfolioImportReviewModal({
+      broker: parsed.broker_detected || 'Bróker',
+      model,
+      thumbs: compressed.map(c => c.thumbUrl),
+      rows: resolvedRows,
+      cashDetected: (cashVal !== null && cashVal >= 0) ? cashVal : null,
+      applyCash: false,
+      mode: 'merge',
+      globalWarnings: Array.isArray(parsed.warnings) ? parsed.warnings.filter(Boolean) : []
+    });
+  } catch(err){
+    $('mSub').textContent = 'IMPORTADOR FOTO · ERROR';
+    $('mTitle').textContent = 'No se pudo procesar la captura';
+    $('mBody').innerHTML = `
+      <div class="notice bad"><b>Detalle:</b> ${esc(err?.message || err)}</div>
+      <div class="notice info">
+        <b>Cómo solucionarlo en 10 segundos:</b><br>
+        • Si usas tu <b>Cloudflare Worker</b>, actualiza el bloque <code>/ai</code> para que reenvíe <code>body.images</code> a Gemini Vision.<br>
+        • O pega tu <b>Gemini API Key</b> en <b>Método → Conexión Agente Gemini IA</b> (funciona directo sin tocar el Worker).
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn primary sm" style="flex:1" id="impGoCfgBtn">Ir a Método</button>
+        <button class="btn sm" id="impRetryBtn">Reintentar</button>
+      </div>`;
+    $('impGoCfgBtn').onclick = () => { $('detailModal').classList.remove('show'); switchView('app'); setTimeout(() => $('geminiKeyInput')?.focus(), 180); };
+    $('impRetryBtn').onclick = () => { $('detailModal').classList.remove('show'); $('portPhotoInput')?.click(); };
+  }
+}
+
+/* ===========================
    FIREBASE CLOUD MESSAGING (NOTIFICACIONES PUSH ENTRAR YA)
    =========================== */
 function initFirebaseMessagingClient(){
@@ -5451,6 +6091,22 @@ document.querySelectorAll('#stopModeToggle .mtog').forEach(btn => {
     toast(stopLossMode === 'THESIS' ? '🏛️ Modo Solo Tesis (Buffett) activado: sin stops mecánicos.' : '🛡️ Modo Táctico (Stop Auto adaptativo) activado.');
   };
 });
+
+$('importPortPhotoBtn').onclick = () => {
+  if(!geminiKey && !(proxyUrl && workerAiSecretReady)){
+    toast('⚠️ Activa Gemini en Método o en Cloudflare Secret para leer capturas.');
+    switchView('app');
+    setTimeout(() => $('geminiKeyInput')?.focus(), 180);
+    return;
+  }
+  const inp = $('portPhotoInput');
+  if(inp){ inp.value = ''; inp.click(); }
+};
+$('portPhotoInput').onchange = (e) => {
+  if(e.target.files && e.target.files.length){
+    handlePortfolioPhotoImport(e.target.files);
+  }
+};
 
 $('addPortBtn').onclick = () => {
   const tkr = $('portTickerIn').value.trim().toUpperCase();
