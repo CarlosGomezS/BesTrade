@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-11-28T12:13:27.863893+00:00",
+  "updated_at": "2026-11-28T16:41:13.314464+00:00",
   "entries": [
     {
       "ticker": "NTES",
@@ -41,11 +41,11 @@
       },
       "status": "ACTIVA",
       "last_price": 106.85,
-      "return_pct": -0.0,
+      "return_pct": 0.0,
       "last_checked": "2026-11-28",
       "current_status": "GANGA",
-      "price_return_pct": -0.0,
-      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
+      "price_return_pct": 0.0,
+      "last_checked_at": "2026-11-28T16:41:13.314464+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -65,8 +65,8 @@
       "fx_alert_to_eur": 0.9114,
       "fx_last_to_eur": 0.9114,
       "fx_impact_pct": 0.0,
-      "price_return_eur_pct": -0.0,
-      "return_eur_pct": -0.0,
+      "price_return_eur_pct": 0.0,
+      "return_eur_pct": 0.0,
       "fx_status": "OK",
       "milestones_eur_pct": {
         "d30": null,
@@ -108,7 +108,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": -2.0,
-      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
+      "last_checked_at": "2026-11-28T16:41:13.314464+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -171,7 +171,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 0.1,
-      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
+      "last_checked_at": "2026-11-28T16:41:13.314464+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -213,7 +213,7 @@
       "last_price": 246.62,
       "return_pct": 2.2,
       "last_checked": "2026-11-28",
-      "current_status": "MUY_BUENA",
+      "current_status": "GANGA",
       "milestones_pct": {
         "d30": null,
         "d90": null,
@@ -234,7 +234,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 2.2,
-      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
+      "last_checked_at": "2026-11-28T16:41:13.314464+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -297,7 +297,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 0.5,
-      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
+      "last_checked_at": "2026-11-28T16:41:13.314464+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -360,7 +360,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 2.1,
-      "last_checked_at": "2026-11-28T12:13:27.863893+00:00",
+      "last_checked_at": "2026-11-28T16:41:13.314464+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
