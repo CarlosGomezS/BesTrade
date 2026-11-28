@@ -3210,6 +3210,30 @@ function getFiltered(){
 /* ===========================
    PORTFOLIO SIGNAL (FIXED)
    =========================== */
+const YAHOO_ETF_HINT_RE = /(\(i\)etf|\b(etf|etfr|etc|ucits|msci\s*wld|msci\s*world|msci\s*em|msci\s*acwi|ishs|ishares|vanguard|vang\.?|ubs\s+core|amundi|xtrackers|xtr\.?|invesco|spdr|lyxor|wisdomtree|s&p\s*500|ftse\s+all|stoxx|nasdaq[\s-]*100|physical\s*gold|core\s+msci|core\s+s&p|all[\s-]*world)\b|\((acc|dist)\))/i;
+
+function isPositionEtf(pos, c, lq){
+  const explicit = String(pos?.assetType || '').trim().toUpperCase();
+  if(explicit === 'ETF' || explicit === 'ETC' || explicit === 'FUND') return true;
+  if(explicit === 'STOCK') return false;
+  if(c) return false; // Las empresas del Radar Buffett son acciones individuales
+  const qType = String(lq?.type || lq?.quoteType || '').trim().toUpperCase();
+  if(qType === 'ETF' || qType === 'MUTUALFUND') return true;
+  const combinedName = `${pos?.name || ''} ${lq?.name || ''}`;
+  if(YAHOO_ETF_HINT_RE.test(combinedName)) return true;
+  if(typeof isLikelyEtfOrEtc === 'function' && isLikelyEtfOrEtc({ name: pos?.name || lq?.name || '', isin: pos?.isin, ticker_hint: pos?.ticker })) return true;
+  return false;
+}
+
+function getCleanPositionName(pos, c, lq){
+  if(c && c.name) return c.name;
+  const saved = String(pos?.name || '').trim();
+  const tkr = String(pos?.ticker || '').trim().toUpperCase();
+  if(saved && saved.toUpperCase() !== tkr) return saved;
+  if(lq && lq.name) return lq.name;
+  return pos?.ticker || '';
+}
+
 function evaluatePortfolioSignal(pos, c, pnlPct, levels){
   const curEur = levels?.curPriceEur;
   const slEur = levels?.stopLossEur;
@@ -3248,6 +3272,8 @@ function computePositionView(pos){
   const tkr = (pos.ticker || '').toUpperCase();
   const c = findCompany(tkr);
   const lq = liveQuotes[tkr] || null;
+  const isEtf = isPositionEtf(pos, c, lq);
+  const displayName = getCleanPositionName(pos, c, lq);
   const posCur = (pos.currency && pos.currency !== 'AUTO') ? pos.currency.toUpperCase() : 'EUR';
   const stockCur = ((lq?.currency || c?.currency || posCur)).toUpperCase();
   const rawNativePrice = (lq && Number.isFinite(Number(lq.price)) && lq.price > 0)
@@ -3268,6 +3294,19 @@ function computePositionView(pos){
   const pnlEur = (valEur !== null && costEur !== null) ? (valEur - costEur) : null;
   const pnlPct = (avgPriceEur && curPriceEur && avgPriceEur > 0) ? ((curPriceEur / avgPriceEur) - 1) * 100 : 0;
 
+  if(isEtf){
+    return {
+      c, lq, isEtf: true, displayName, isLive, changePct, rawNativePrice, posCur: 'EUR', origPosCur: posCur, stockCur, fxMissing,
+      avgPriceEur, curPriceEur, costEur, valEur, pnlEur, pnlPct,
+      exit1Eur: null, exit2Eur: null, stopLossEur: null, stopLossPctVal: null, slReason: 'ETF Largo Plazo', isThesisOnly: true,
+      sig: {
+        kind: 'etf',
+        label: '🏛️ ETF indexado a largo plazo — mantener y aportar (sin salida táctica ni Stop Loss)',
+        badge: '<span class="pill blue">ETF · LARGO PLAZO</span>'
+      }
+    };
+  }
+
   const liveComp = c ? { ...c, price: rawNativePrice ?? c.price } : null;
   const plan = (liveComp && avgPriceEur && costEur) ? computeTradePlanEur(liveComp, costEur, avgPriceEur) : null;
   const isThesisOnly = stopLossMode === 'THESIS';
@@ -3276,12 +3315,12 @@ function computePositionView(pos){
   const exit2Eur = plan ? plan.exit2Eur : (avgPriceEur ? avgPriceEur * 1.45 : null);
   const stopLossEur = plan ? plan.stopLossEur : (avgPriceEur ? avgPriceEur * (1 - fallbackSlPct / 100) : null);
   const stopLossPctVal = plan ? Math.abs(Math.round(plan.stopLossPct)) : fallbackSlPct;
-  const slReason = isThesisOnly ? 'Solo Tesis' : (plan ? plan.slReason : `Auto -${fallbackSlPct}%`);
+  const slReason = isThesisOnly ? 'Solo Tesis' : (plan ? plan.slReason : (stopLossMode === 'AUTO' ? 'Auto' : 'Manual'));
 
   const sig = evaluatePortfolioSignal(pos, liveComp, pnlPct, { curPriceEur, exit1Eur, exit2Eur, stopLossEur, isThesisOnly });
 
   return {
-    c, lq, isLive, changePct, rawNativePrice, posCur: 'EUR', origPosCur: posCur, stockCur, fxMissing,
+    c, lq, isEtf: false, displayName, isLive, changePct, rawNativePrice, posCur: 'EUR', origPosCur: posCur, stockCur, fxMissing,
     avgPriceEur, curPriceEur, costEur, valEur, pnlEur, pnlPct,
     exit1Eur, exit2Eur, stopLossEur, stopLossPctVal, slReason, isThesisOnly, sig
   };
@@ -3503,9 +3542,12 @@ function detectThemesForCompany(ticker, c){
 function analyzePortfolioRisk(){
   const items = portfolio.map(pos => {
     const pv = computePositionView(pos);
-    const sec = pv.c?.sector || 'Sin clasificar';
-    const themes = detectThemesForCompany(pos.ticker, pv.c);
-    const isTechAi = themes.includes('IA / Cloud / Semis');
+    const sec = pv.isEtf ? 'ETF / Indexado' : (pv.c?.sector || 'Sin clasificar');
+    const etfNameLow = String(pv.displayName || '').toLowerCase();
+    const themes = pv.isEtf
+      ? [/ (gold|oro|silver|plata|commodity|commodities) /.test(etfNameLow) ? 'Oro / Materias (ETC)' : 'ETF / Indexado']
+      : detectThemesForCompany(pos.ticker, pv.c);
+    const isTechAi = !pv.isEtf && themes.includes('IA / Cloud / Semis');
     return { pos, pv, sector: sec, themes, isTechAi };
   });
   const valid = items.filter(x => x.pv.valEur !== null && x.pv.valEur > 0);
@@ -3516,13 +3558,14 @@ function analyzePortfolioRisk(){
 
   const byPos = valid.map(x => ({
     ticker: x.pos.ticker,
-    name: x.pv.c?.name || x.pv.lq?.name || x.pos.ticker,
+    name: x.pv.displayName,
+    isEtf: x.pv.isEtf,
     valEur: x.pv.valEur,
     weightPct: totalValEur > 0 ? (x.pv.valEur / totalValEur) * 100 : 0,
     sector: x.sector,
     themes: x.themes,
     stockCur: x.pv.stockCur,
-    stopRiskEur: (!x.pv.isThesisOnly && x.pv.stopLossEur && x.pv.curPriceEur > x.pv.stopLossEur)
+    stopRiskEur: (!x.pv.isEtf && !x.pv.isThesisOnly && x.pv.stopLossEur && x.pv.curPriceEur > x.pv.stopLossEur)
       ? (x.pv.curPriceEur - x.pv.stopLossEur) * x.pos.shares : 0
   })).sort((a, b) => b.weightPct - a.weightPct);
 
@@ -3560,18 +3603,20 @@ function analyzePortfolioRisk(){
   const techAiPct = totalValEur > 0 ? (techAiEur / totalValEur) * 100 : 0;
   const usdExposurePct = totalValEur > 0 ? ((curMap['USD'] || 0) / totalValEur) * 100 : 0;
   const maxPos = byPos[0] || null;
-  const maxSec = bySector[0] || null;
-  const topTheme = byTheme[0] || null;
+  const maxStockPos = byPos.find(p => !p.isEtf) || null;
+  const maxSec = bySector.find(s => s.name !== 'ETF / Indexado') || null;
+  const topTheme = byTheme.find(t => t.name !== 'ETF / Indexado') || null;
   const themeOverlapAlert = (topTheme && topTheme.pct > 45 && topTheme.count >= 2) ? topTheme : null;
+  const hasCoreEtf = byPos.some(p => p.isEtf);
 
   const warnings = [];
-  if(maxPos && maxPos.weightPct > 25) warnings.push(`Concentración en ${maxPos.ticker} (${maxPos.weightPct.toFixed(0)}% > ref. 25%).`);
+  if(maxStockPos && maxStockPos.weightPct > 25) warnings.push(`Concentración en acción ${maxStockPos.ticker} (${maxStockPos.weightPct.toFixed(0)}% > ref. 25%).`);
   if(maxSec && maxSec.pct > 40) warnings.push(`Peso elevado en sector ${maxSec.name} (${maxSec.pct.toFixed(0)}% > ref. 40%).`);
   if(usdExposurePct > 75 && valid.length >= 2) warnings.push(`Alta exposición a divisa USD (${usdExposurePct.toFixed(0)}%): sensible al cambio EUR/USD.`);
-  if(valid.length > 0 && valid.length < 4) warnings.push(`Cartera con ${valid.length} posición(es): diversificar progresivamente hasta 5–10 negocios.`);
+  if(valid.length > 0 && valid.length < 4 && !hasCoreEtf) warnings.push(`Cartera con ${valid.length} posición(es): diversificar progresivamente hasta 5–10 negocios.`);
 
   let level = 'good';
-  if(themeOverlapAlert || (maxPos && maxPos.weightPct > 25) || (maxSec && maxSec.pct > 40)) level = 'bad';
+  if(themeOverlapAlert || (maxStockPos && maxStockPos.weightPct > 25) || (maxSec && maxSec.pct > 40)) level = 'bad';
   else if(warnings.length > 0) level = 'warn';
 
   return {
@@ -3833,18 +3878,18 @@ function renderRiskAndAllocator(risk){
     rPill.textContent = risk.level === 'bad' ? 'Riesgo concentrado' : risk.level === 'warn' ? 'Revisar peso' : 'Equilibrada';
   }
 
-  const maxPosCls = risk.maxPos && risk.maxPos.weightPct > 25 ? 'bad' : risk.maxPos && risk.maxPos.weightPct > 20 ? 'warn' : 'good';
+  const maxPosCls = risk.maxPos && !risk.maxPos.isEtf && risk.maxPos.weightPct > 25 ? 'bad' : risk.maxPos && !risk.maxPos.isEtf && risk.maxPos.weightPct > 20 ? 'warn' : 'good';
   const techCls = risk.techAiPct > 45 ? 'bad' : risk.techAiPct > 35 ? 'warn' : '';
   const posBars = risk.byPos.slice(0, 5).map(p => {
-    const cls = p.weightPct > 25 ? 'bad' : p.weightPct > 20 ? 'warn' : '';
+    const cls = p.isEtf ? '' : (p.weightPct > 25 ? 'bad' : p.weightPct > 20 ? 'warn' : '');
     return `<div class="bar-row">
-      <div class="bar-head"><span><span class="tkr">${esc(p.ticker)}</span> ${esc(p.name.slice(0,18))}</span><b>${p.weightPct.toFixed(0)}% <span style="color:var(--muted);font-weight:600">(${p.valEur.toFixed(0)} €)</span></b></div>
+      <div class="bar-head"><span><span class="tkr">${esc(p.ticker)}</span> ${esc(p.name.slice(0,22))}</span><b>${p.weightPct.toFixed(0)}% <span style="color:var(--muted);font-weight:600">(${p.valEur.toFixed(0)} €)</span></b></div>
       <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.min(100, p.weightPct).toFixed(1)}%"></div></div>
     </div>`;
   }).join('');
 
   const themeBars = risk.byTheme.slice(0, 5).map(t => {
-    const cls = t.pct > 45 ? 'bad' : t.pct > 35 ? 'warn' : '';
+    const cls = t.name === 'ETF / Indexado' ? '' : (t.pct > 45 ? 'bad' : t.pct > 35 ? 'warn' : '');
     return `<div class="bar-row">
       <div class="bar-head"><span>${esc(t.name)} <small style="color:var(--muted)">(${t.count})</small></span><b>${t.pct.toFixed(0)}% <span style="color:var(--muted);font-weight:600">(${t.valEur.toFixed(0)} €)</span></b></div>
       <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.min(100, t.pct).toFixed(1)}%"></div></div>
@@ -4042,7 +4087,8 @@ function renderFavsView(){
 
       const rowCls = pv.sig.kind === 'sell' ? 'sell-alert' : pv.sig.kind === 'profit' ? 'profit-alert' : '';
       const pnlCol = pv.pnlPct >= 0 ? '#4ade80' : '#f43f5e';
-      const displayName = pv.c ? pv.c.name : (pv.lq?.name || pos.name || pos.ticker);
+      const displayName = pv.displayName;
+      const slTagClean = esc((pv.slReason || 'Auto').split('·')[0].replace(/-?\d+%/g, '').trim() || 'Auto');
 
       return `<div class="port-row ${rowCls}">
         <div class="port-top">
@@ -4050,9 +4096,10 @@ function renderFavsView(){
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <b>${esc(displayName)}</b>
               <span class="tkr">${esc(pos.ticker)}</span>
+              ${pv.isEtf ? '<span class="pill blue" style="font-size:9px;padding:1.5px 6px">ETF</span>' : ''}
               ${pv.isLive ? (pv.lq?.session==='PRE'?'<span class="live-tag pre"><i></i> PRE</span>':pv.lq?.session==='POST'?'<span class="live-tag post"><i></i> POST</span>':pv.lq?.session==='CLOSED'?'<span class="live-tag closed"><i></i> CIERRE</span>':'<span class="live-tag"><i></i> VIVO</span>') : ''}
             </div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${pos.shares} acc. · Compra: <b>${pv.avgPriceEur !== null ? pv.avgPriceEur.toFixed(2) + ' €' : fmtMoney(pos.avgPrice, pv.origPosCur) + ' (sin FX)'}</b>${liveChangePill(pv.changePct)}</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${pos.shares} ${pv.isEtf ? 'part.' : 'acc.'} · Compra: <b>${pv.avgPriceEur !== null ? pv.avgPriceEur.toFixed(2) + ' €' : fmtMoney(pos.avgPrice, pv.origPosCur) + ' (sin FX)'}</b>${liveChangePill(pv.changePct)}</div>
           </div>
           <div style="text-align:right;flex-shrink:0">
             <b style="color:${pnlCol};font-size:16px;font-variant-numeric:tabular-nums">${pv.fxMissing ? 'Sin FX' : (pv.pnlPct>=0?'+':'') + pv.pnlPct.toFixed(2) + '%'}</b>
@@ -4066,11 +4113,11 @@ function renderFavsView(){
           <div><span>Invertido</span><b>${pv.costEur !== null ? pv.costEur.toFixed(2) + ' €' : 'Sin FX'}</b></div>
         </div>
 
-        <div class="port-levels">
+        ${pv.isEtf ? '' : `<div class="port-levels">
           <div><span>Salida 50%</span><b style="color:#93c5fd">${pv.exit1Eur !== null ? pv.exit1Eur.toFixed(2) + ' €' : '—'}</b></div>
           <div><span>Salida Total</span><b style="color:#4ade80">${pv.exit2Eur !== null ? pv.exit2Eur.toFixed(2) + ' €' : '—'}</b></div>
-          <div><span>${pv.isThesisOnly ? 'Salida Tesis (Ref.)' : 'Stop (-' + pv.stopLossPctVal + '% · ' + esc(pv.slReason.split('·')[0].trim()) + ')'}</span><b style="color:${pv.isThesisOnly ? '#cbd5e1' : '#fda4af'}">${pv.isThesisOnly ? 'Solo Tesis' : (pv.stopLossEur !== null ? pv.stopLossEur.toFixed(2) + ' €' : '—')}</b></div>
-        </div>
+          <div><span>${pv.isThesisOnly ? 'Salida Tesis (Ref.)' : 'Stop (-' + pv.stopLossPctVal + '% · ' + slTagClean + ')'}</span><b style="color:${pv.isThesisOnly ? '#cbd5e1' : '#fda4af'}">${pv.isThesisOnly ? 'Solo Tesis' : (pv.stopLossEur !== null ? pv.stopLossEur.toFixed(2) + ' €' : '—')}</b></div>
+        </div>`}
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:9px">
           <span style="font-size:11.5px;color:#cbd5e1;flex:1">${pv.sig.label}</span>
@@ -4813,8 +4860,10 @@ function buildAgentSystemContext(userText = ''){
       const ex2Txt = pv.exit2Eur !== null ? `${pv.exit2Eur.toFixed(2)}€` : '—';
       const slTxt = pv.stopLossEur !== null ? `${pv.stopLossEur.toFixed(2)}€ (${pv.slReason})` : '—';
       const wPct = riskSnap.totalValEur > 0 && pv.valEur ? ((pv.valEur / riskSnap.totalValEur) * 100).toFixed(0) + '%' : '—';
-      const cLine = pv.c ? ` | Peso ${wPct} | Score ${pv.c.quality_score} | DCF Base ${fmtEur(pv.c.dcf?.intrinsic_base, pv.c.currency)} | Salida 50%: ${ex1Txt} | Salida Total: ${ex2Txt} | Stop Loss: ${slTxt}` : ` | Peso ${wPct} | Salida 50%: ${ex1Txt} | Stop Loss: ${slTxt}`;
-      return `- ${pos.ticker} (${pv.c?.name || pv.lq?.name || pos.ticker}): ${pos.shares} acc. · Compra ${avgTxt} · Hoy ${curTxt} (${pv.isLive ? 'VIVO' : 'ESTÁTICO'}) · PnL ${pv.pnlPct >= 0 ? '+' : ''}${pv.pnlPct.toFixed(2)}% (${pnlTxt}) · Señal: ${pv.sig.label}${cLine}`;
+      const cLine = pv.isEtf
+        ? ` | Tipo: ETF Largo Plazo (sin Stop Loss ni salida táctica) | Peso ${wPct}`
+        : (pv.c ? ` | Peso ${wPct} | Score ${pv.c.quality_score} | DCF Base ${fmtEur(pv.c.dcf?.intrinsic_base, pv.c.currency)} | Salida 50%: ${ex1Txt} | Salida Total: ${ex2Txt} | Stop Loss: ${slTxt}` : ` | Peso ${wPct} | Salida 50%: ${ex1Txt} | Stop Loss: ${slTxt}`);
+      return `- ${pos.ticker} (${pv.displayName}): ${pos.shares} ${pv.isEtf ? 'part.' : 'acc.'} · Compra ${avgTxt} · Hoy ${curTxt} (${pv.isLive ? 'VIVO' : 'ESTÁTICO'}) · PnL ${pv.pnlPct >= 0 ? '+' : ''}${pv.pnlPct.toFixed(2)}% (${pnlTxt}) · Señal: ${pv.sig.label}${cLine}`;
     });
     const totPnl = riskSnap.totalCostEur > 0 ? (((riskSnap.totalValEur / riskSnap.totalCostEur) - 1) * 100).toFixed(2) : '0.00';
     portLines.unshift(`TOTAL CARTERA: Valor ${riskSnap.totalValEur.toFixed(2)} € | Invertido ${riskSnap.totalCostEur.toFixed(2)} € | Resultado ${Number(totPnl) >= 0 ? '+' : ''}${totPnl}% | Tech/IA: ${riskSnap.techAiPct.toFixed(0)}% | USD: ${riskSnap.usdExposurePct.toFixed(0)}% | Riesgo Stops: -${riskSnap.totalStopRiskEur.toFixed(0)} €`);
@@ -5778,7 +5827,8 @@ function openPortfolioImportReviewModal(state){
         attachTickerAutocomplete(inp, {
           onSelect: async (item) => {
             state.rows[idx].ticker = item.symbol;
-            state.rows[idx].name = item.name || state.rows[idx].name;
+            if(!state.rows[idx].name || state.rows[idx].name === 'Nueva posición') state.rows[idx].name = item.name || state.rows[idx].name;
+            if(String(item.type || '').toUpperCase() === 'ETF') state.rows[idx].isEtf = true;
             state.rows[idx].matchSource = item.inRadar ? 'radar' : 'yahoo';
             if(proxyUrl) await fetchLiveQuotes([item.symbol], true, false);
             state.rows[idx].selected = validateImportedRow(state.rows[idx]).valid;
@@ -5824,14 +5874,16 @@ function openPortfolioImportReviewModal(state){
         const sh = Number(parseNumLoose(r.shares));
         const cur = (r.currency || 'EUR').toUpperCase();
         const nm = String(r.name || '').trim();
+        const aType = r.isEtf ? 'ETF' : 'STOCK';
         const ex = portfolio.find(x => (x.ticker || '').toUpperCase() === tkr);
         if(ex){
           ex.avgPrice = pr; ex.shares = sh; ex.currency = cur; ex.updated_at = nowTs;
+          ex.assetType = aType;
           if(nm) ex.name = nm;
           if(r.isin) ex.isin = r.isin;
         } else {
           portfolio.push({
-            ticker: tkr, avgPrice: pr, shares: sh, currency: cur, updated_at: nowTs,
+            ticker: tkr, avgPrice: pr, shares: sh, currency: cur, assetType: aType, updated_at: nowTs,
             ...(nm ? { name: nm } : {}),
             ...(r.isin ? { isin: r.isin } : {})
           });
@@ -6422,12 +6474,24 @@ $('addPortBtn').onclick = () => {
   }
   const found = findCompany(tkr);
   const cur = selCur !== 'AUTO' ? selCur : (found?.currency || 'EUR');
+  const selName = ($('portTickerIn').dataset.selName || '').trim();
+  const selType = ($('portTickerIn').dataset.selType || '').trim();
   const nowTs = Date.now();
   const ex = portfolio.find(x => x.ticker === tkr);
-  if(ex){ ex.avgPrice = pr; ex.shares = sh; ex.currency = cur; ex.updated_at = nowTs; }
-  else portfolio.push({ ticker: tkr, avgPrice: pr, shares: sh, currency: cur, updated_at: nowTs });
+  if(ex){
+    ex.avgPrice = pr; ex.shares = sh; ex.currency = cur; ex.updated_at = nowTs;
+    if(selName && !ex.name) ex.name = selName;
+    if(selType && !ex.assetType) ex.assetType = selType;
+  } else {
+    portfolio.push({
+      ticker: tkr, avgPrice: pr, shares: sh, currency: cur, updated_at: nowTs,
+      ...(selName ? { name: selName } : {}),
+      ...(selType ? { assetType: selType } : {})
+    });
+  }
   saveLocalUserState(true);
-  $('portTickerIn').value = ''; $('portPriceIn').value = ''; $('portSharesIn').value = '';
+  $('portTickerIn').value = ''; $('portTickerIn').dataset.selName = ''; $('portTickerIn').dataset.selType = '';
+  $('portPriceIn').value = ''; $('portSharesIn').value = '';
   if($('portCurIn')) $('portCurIn').value = 'EUR';
   renderAll(); toast(`💼 ${tkr} (${cur}) guardada y sincronizando…`);
 };
@@ -6513,6 +6577,8 @@ attachTickerAutocomplete($('portTickerIn'), {
   onSelect: async (item) => {
     const sym = item.symbol;
     $('portTickerIn').value = sym;
+    $('portTickerIn').dataset.selName = item.name || '';
+    $('portTickerIn').dataset.selType = (String(item.type || '').toUpperCase() === 'ETF' || isLikelyEtfOrEtc({ name: item.name || '', ticker_hint: sym })) ? 'ETF' : 'STOCK';
     const selCur = $('portCurIn') ? $('portCurIn').value : 'EUR';
     let priceToFill = null;
     let srcCur = item.company?.currency || 'USD';
