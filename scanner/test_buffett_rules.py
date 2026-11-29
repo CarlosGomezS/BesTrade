@@ -120,5 +120,58 @@ class TestThesis(unittest.TestCase):
         self.assertEqual(sorted([a, b, c], key=br.rank_key), [c, b, a])
 
 
+class TestScannerBuffettIntegration(unittest.TestCase):
+    def test_monthly_summary_and_sizing(self):
+        import types
+        from datetime import datetime, timezone
+        try:
+            import yfinance  # noqa: F401
+        except ImportError:  # pragma: no cover
+            sys.modules["yfinance"] = types.ModuleType("yfinance")
+        import buffett_scanner as bs
+        self.assertTrue(bs.is_monthly_summary_day(datetime(2026, 12, 7, 21, 15, tzinfo=timezone.utc)))    # 1er lunes
+        self.assertFalse(bs.is_monthly_summary_day(datetime(2026, 12, 14, 21, 15, tzinfo=timezone.utc)))  # 2º lunes
+        self.assertFalse(bs.is_monthly_summary_day(datetime(2026, 12, 2, 21, 15, tzinfo=timezone.utc)))   # miércoles
+        buy = {"buffett_label": "COMPRAR"}
+        self.assertEqual(bs.buffett_position_pct(buy, {"code": "NO_VALIDADA", "vs_index": "SIMILAR"}), 2.5)
+        self.assertEqual(bs.buffett_position_pct(buy, {"code": "NO_VALIDADA", "vs_index": "PEOR"}), 1.25)
+        self.assertEqual(bs.buffett_position_pct(buy, {"code": "PENDIENTE", "vs_index": None}), 1.25)
+        self.assertEqual(bs.buffett_position_pct({"buffett_label": "LISTA_DESEOS"}, {"code": "VALIDADA"}), 0.0)
+
+    def test_finalize_label_sec_rules(self):
+        import buffett_scanner as bs
+        us_unverified = {"buffett_label": "COMPRAR", "region": "EE. UU.", "sec_verified": None}
+        bs.finalize_buffett_label(us_unverified)
+        self.assertEqual(us_unverified["buffett_label"], "LISTA_DESEOS")
+        us_ok = {"buffett_label": "COMPRAR", "region": "EE. UU.", "sec_verified": True}
+        bs.finalize_buffett_label(us_ok)
+        self.assertEqual(us_ok["buffett_label"], "COMPRAR")
+        eu = {"buffett_label": "COMPRAR", "region": "Europa", "sec_verified": None}
+        bs.finalize_buffett_label(eu)
+        self.assertEqual(eu["buffett_label"], "COMPRAR")
+        self.assertTrue(eu["buffett_no_sec"])
+        self.assertIn("Sin cruce SEC", " ".join(eu["oracle_flags"]))
+
+    def test_buffett_messages(self):
+        import buffett_scanner as bs
+        from unittest.mock import patch
+        r = {"ticker": "ACME", "name": "Acme", "region": "EE. UU.", "currency": "USD", "price": 100.0,
+             "buffett_buy_below": 110.0, "roic_years": [30, 28, 27], "op_margin_years": [40, 39, 41],
+             "fcf_years_values": [5, 4, 3], "rev_cagr_pct": 10.0, "quality_score": 95, "p_fcf": 20.0,
+             "dcf": {"intrinsic_base": 125.0, "implied_growth_pct": 6.0}, "discount_vs_base_pct": 20.0,
+             "max_position_pct": 2.5, "buffett_label": "COMPRAR", "buffett_thesis": "OK"}
+        sell = dict(r, ticker="BAD", name="Bad Co", buffett_thesis="VENDER", buffett_thesis_reasons=["ROIC por debajo del 10% (2 años seguidos)"])
+        with patch.object(bs, "get_fx_rate", return_value=1.0):
+            msg = bs.build_buffett_alert([r], [sell])
+            rep = bs.build_buffett_telegram_report([r, dict(r, ticker="WISH", buffett_label="LISTA_DESEOS")], 0, 2, [sell])
+        self.assertIn("NUEVA COMPRA", msg)
+        self.assertIn("VENDER si la tienes", msg)
+        self.assertIn("2 años seguidos", msg)
+        self.assertIn("Sin stop", msg)
+        self.assertNotIn("ENTRAR YA", msg + rep)
+        self.assertIn("LISTA DE DESEOS", rep)
+        self.assertIn("TESIS ROTA", rep)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,8 @@
 name: Vigilante Intradia ENTRAR YA
 
 on:
-  schedule:
-    - cron: "30 10 * * 1-5"
-    - cron: "0 15 * * 1-5"
-    - cron: "30 18 * * 1-5"
+  # v12 Método Buffett: vigilancia intradía DESACTIVADA (comprar y mantener no necesita mirar la bolsa cada hora).
+  # Solo se puede lanzar a mano desde Actions.
   workflow_dispatch:
     inputs:
       test_mode:

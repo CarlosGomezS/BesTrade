@@ -1,4 +1,4 @@
-"""Radar Cocodrilo Pro v11.6 — Gestor Patrimonial EUR (Warren Buffett & Charlie Munger).
+"""Radar Cocodrilo Pro v12.0 — Gestor Patrimonial EUR (Warren Buffett & Charlie Munger).
 
 Novedades v9:
 - Owner Earnings reales: descuenta Stock-Based Compensation (SBC) del FCF para evitar trampas en tech.
@@ -32,6 +32,7 @@ import pandas as pd
 import yfinance as yf
 
 from universe import detect_region, get_universe, parse_custom_tickers
+import buffett_rules as brules
 from oracle_v10 import VALID_VERDICTS, classify_quality_valuation_quadrant, compute_oracle_checks, extract_gemini_json, is_oro_puro, run_tribunal_ia, verify_with_sec_edgar
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,7 +63,7 @@ URGENT_ONLY = os.environ.get("URGENT_ONLY", "false").strip().lower() == "true"
 URGENT_DOUBLE_PING = os.environ.get("URGENT_DOUBLE_PING", "true").strip().lower() == "true"
 ALERT_COOLDOWN_DAYS = float(os.environ.get("ALERT_COOLDOWN_DAYS", "7"))
 ALERT_RETRIGGER_DROP_PCT = float(os.environ.get("ALERT_RETRIGGER_DROP_PCT", "5.0"))
-SCANNER_VERSION = "v11.6-oraculo"
+SCANNER_VERSION = "v12.0-buffett"
 ROIC_OPERATING_CASH_PCT_SALES = 0.02  # Caja operativa necesaria (Damodaran): 2% de las ventas
 ROIC_CREDIBLE_MAX_PCT = 100.0         # Por encima, el ROIC se considera efecto contable y puntúa como "medio"
 _RAW_BUDGET_ENV = (os.environ.get("DEFAULT_TRADE_BUDGET_EUR") or os.environ.get("CASH_POT_EUR") or "").strip()
@@ -568,6 +569,249 @@ def load_backtest_verdict(path: Optional[Path] = None) -> str:
         return "PENDIENTE"
 
 
+# =====================================================================================
+# MÉTODO BUFFETT (v12): COMPRAR / LISTA DE DESEOS / VENDER — reglas en buffett_rules.py
+# =====================================================================================
+BUFFETT_PART_MAX_PCT = 20.0     # Parte Buffett: como máximo el 20% de tu patrimonio invertido
+BUFFETT_MAX_POSITIONS = 8       # Entre 5 y 8 empresas
+BUFFETT_ALERT_REPEAT_DAYS = 30  # Un mismo aviso (compra o venta) no se repite antes de 30 días
+
+
+def load_buffett_backtest(path: Optional[Path] = None) -> Dict[str, Any]:
+    """Resultado histórico de la estrategia de la app (buffett_v2_8) en data/backtest.json."""
+    target = path or (DATA_DIR / "backtest.json")
+    out = {"code": "PENDIENTE", "vs_index": None, "cagr_pct": None, "sp500_cagr_pct": None, "cagr_15_pct": None}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        bb = raw.get("buffett") or {}
+        key = bb.get("app_strategy") or "buffett_v2_8"
+        st = bb.get(key) or {}
+        if st:
+            out["code"] = str((st.get("verdict") or {}).get("code") or "PENDIENTE").upper()
+            out["vs_index"] = st.get("vs_index")
+            out["cagr_pct"] = (st.get("stats") or {}).get("cagr_pct")
+            out["sp500_cagr_pct"] = ((raw.get("benchmarks") or {}).get("sp500") or {}).get("stats", {}).get("cagr_pct")
+            out["cagr_15_pct"] = ((bb.get("buffett_v2_15") or {}).get("stats") or {}).get("cagr_pct")
+    except Exception:
+        pass
+    return out
+
+
+def buffett_position_pct(rec: Dict[str, Any], bt: Dict[str, Any]) -> float:
+    """% de tu patrimonio invertido TOTAL para una empresa COMPRAR (20% / 8 = 2,5%).
+
+    A la mitad si la prueba histórica no está hecha o si la estrategia quedó claramente por debajo del índice.
+    """
+    if rec.get("buffett_label") != brules.LABEL_BUY:
+        return 0.0
+    base = BUFFETT_PART_MAX_PCT / BUFFETT_MAX_POSITIONS
+    if bt.get("code") in ("VALIDADA", "PROMETEDORA") or bt.get("vs_index") in ("MEJOR", "SIMILAR"):
+        factor = 1.0
+    else:
+        factor = 0.5
+    return round(base * factor, 2)
+
+
+def buffett_facts(r: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "sector_profile": r.get("sector_profile"),
+        "roic_years": r.get("roic_years"),
+        "fcf_years_values": r.get("fcf_years_values"),
+        "op_margin_years": r.get("op_margin_years"),
+        "rev_cagr_pct": r.get("rev_cagr_pct"),
+        "rev_yoy_pct": r.get("rev_yoy_pct"),
+        "net_debt_ebitda": r.get("net_debt_ebitda"),
+        "ebitda_negative": r.get("ebitda_negative"),
+        "quality_score": r.get("quality_score"),
+        "passes_quality": r.get("passes_quality"),
+        "price": r.get("price"),
+        "discount_vs_base_pct": r.get("discount_vs_base_pct"),
+        "p_fcf": r.get("p_fcf"),
+        "dcf_base": (r.get("dcf") or {}).get("intrinsic_base"),
+    }
+
+
+def apply_buffett(r: Dict[str, Any]) -> None:
+    r.update(brules.evaluate(buffett_facts(r)))
+
+
+def finalize_buffett_label(r: Dict[str, Any]) -> None:
+    """Tras la verificación SEC: EE. UU. sin cuentas verificadas -> LISTA DE DESEOS; fuera de EE. UU. se marca."""
+    if r.get("buffett_label") != brules.LABEL_BUY:
+        return
+    flags = r.get("oracle_flags") or []
+    if r.get("region") == "EE. UU.":
+        if r.get("sec_verified") is not True:
+            r["buffett_label"] = brules.LABEL_WISH
+            note = "Cuentas no verificadas en la SEC: queda en LISTA DE DESEOS hasta confirmarlas"
+            if note not in flags:
+                r["oracle_flags"] = flags + [note]
+    else:
+        r["buffett_no_sec"] = True
+        note = "Sin cruce SEC: verifica tú las cuentas anuales antes de comprar"
+        if note not in flags:
+            r["oracle_flags"] = flags + [note]
+
+
+def filter_new_buffett_alerts(
+    items: List[Dict[str, Any]], cooldown_map: Dict[str, Dict[str, Any]], prefix: str,
+    now_dt: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    now = now_dt or datetime.now(timezone.utc)
+    out = []
+    for r in items:
+        key = f"{prefix}{str(r.get('ticker') or '').upper()}"
+        prev = cooldown_map.get(key)
+        if prev:
+            try:
+                d = datetime.fromisoformat(str(prev.get("last_alert_at")).replace("Z", "+00:00"))
+                if d.tzinfo is None:
+                    d = d.replace(tzinfo=timezone.utc)
+                if (now - d).total_seconds() / 86400.0 < BUFFETT_ALERT_REPEAT_DAYS:
+                    continue
+            except Exception:
+                pass
+        out.append(r)
+    return out
+
+
+def save_buffett_alerts(items: List[Dict[str, Any]], cooldown_map: Dict[str, Dict[str, Any]], prefix: str) -> None:
+    if not items:
+        return
+    fake = [dict(r, ticker=f"{prefix}{r['ticker']}") for r in items]
+    save_alert_cooldown(fake, cooldown_map)
+    for r in fake:
+        cooldown_map[str(r["ticker"]).upper()] = {"last_alert_at": datetime.now(timezone.utc).isoformat()}
+
+
+def previously_signaled_tickers() -> List[str]:
+    """Tickers que la app ha señalado alguna vez (posibles compras tuyas) según history.json."""
+    try:
+        raw = json.loads(OUT_HISTORY_JSON.read_text(encoding="utf-8"))
+        entries = raw.get("entries") if isinstance(raw, dict) else raw
+        return sorted({str(e.get("ticker")).upper() for e in (entries or []) if e.get("ticker")})
+    except Exception:
+        return []
+
+
+def find_thesis_breaks(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    held = set(previously_signaled_tickers())
+    return [r for r in results if r["ticker"].upper() in held and r.get("buffett_thesis") == brules.THESIS_SELL]
+
+
+def format_buffett_opp(r: Dict[str, Any], header: str) -> str:
+    cur = r.get("currency")
+    lines = [header]
+    price_txt = fmt_eur(r.get("price"), cur)
+    buy_txt = fmt_eur(r.get("buffett_buy_below"), cur) if r.get("buffett_buy_below") else "—"
+    lines.append(f"• Precio: <b>{price_txt}</b> · Comprar por debajo de: <b>{buy_txt}</b>")
+    roics = r.get("roic_years") or []
+    margins = r.get("op_margin_years") or []
+    if roics:
+        lines.append("• 🏰 ROIC por año: " + " · ".join(f"{x:.0f}%" for x in roics[:4]))
+    if margins:
+        lines.append("• Margen por año: " + " · ".join(f"{x:.0f}%" for x in margins[:4]))
+    fcfs = r.get("fcf_years_values") or []
+    if fcfs:
+        lines.append(f"• FCF positivo {sum(1 for v in fcfs if v > 0)}/{len(fcfs)} años · Ventas {r.get('rev_cagr_pct') if r.get('rev_cagr_pct') is not None else '—'}%/año")
+    dcf = r.get("dcf") or {}
+    if dcf.get("intrinsic_base"):
+        disc = r.get("discount_vs_base_pct")
+        disc_txt = f" ({disc:+.0f}% vs precio)" if disc is not None else ""
+        lines.append(f"• Valor justo (DCF): {fmt_eur(dcf['intrinsic_base'], cur)}{disc_txt}")
+    if dcf.get("implied_growth_pct") is not None:
+        lines.append(f"• 🔄 El precio descuenta un crecimiento de <b>{dcf['implied_growth_pct']:+.1f}%/año</b>")
+    if r.get("p_fcf"):
+        lines.append(f"• P/FCF: {r['p_fcf']}x · Calidad {r.get('quality_score')}/100")
+    if r.get("eps_rev_status") == "CUT":
+        lines.append("• 🔻 Ojo: los analistas están recortando el beneficio previsto")
+    if r.get("buffett_no_sec"):
+        lines.append("• ⚠️ Sin cruce SEC: revisa tú las cuentas anuales")
+    if r.get("buffett_thesis") == brules.THESIS_REVIEW:
+        lines.append("• 🔎 Revisar: " + esc_html(", ".join(r.get("buffett_thesis_reasons") or [])))
+    pct = r.get("max_position_pct")
+    if pct:
+        lines.append(
+            f"• ⚖️ Peso: {pct:g}% de tu patrimonio invertido (parte Buffett ≤ {BUFFETT_PART_MAX_PCT:g}%, "
+            f"máx. {BUFFETT_MAX_POSITIONS} empresas). Sin stop: se vende solo si se rompe el negocio."
+        )
+    if r.get("ai_check"):
+        lines.append(f"• 🤖 <i>Resumen IA (orientativo):</i> {esc_html(str(r['ai_check'])[:400])}")
+    return "\n".join(lines)
+
+
+def build_buffett_alert(new_buys: List[Dict[str, Any]], sells: List[Dict[str, Any]]) -> Optional[str]:
+    if not new_buys and not sells:
+        return None
+    lines = [f"🏰 <b>RADAR BUFFETT — {datetime.now(timezone.utc).strftime('%d/%m/%Y')}</b>"]
+    for r in sells:
+        lines.append(
+            f"\n🔴 <b>VENDER si la tienes: {esc_html(r['name'])} ({esc_html(r['ticker'])})</b>\n"
+            f"• Motivo: {esc_html(', '.join(r.get('buffett_thesis_reasons') or ['tesis rota']))}"
+        )
+    for r in new_buys:
+        lines.append(format_buffett_opp(r, f"\n🏰 <b>NUEVA COMPRA: {esc_html(r['name'])} ({esc_html(r['ticker'])})</b> · <i>{esc_html(r['region'])}</i>"))
+    bt = load_buffett_backtest()
+    if bt.get("cagr_pct") is not None and bt.get("sp500_cagr_pct") is not None:
+        c15 = f" (con 15 empresas: {bt['cagr_15_pct']}%)" if bt.get("cagr_15_pct") is not None else ""
+        lines.append(
+            f"\nℹ️ Prueba histórica 2014-hoy de este método: {bt['cagr_pct']}%/año vs S&amp;P 500 {bt['sp500_cagr_pct']}%{c15}. "
+            "No es concluyente (pocas compras): tu base, la cartera indexada."
+        )
+    return "\n".join(lines)
+
+
+def is_monthly_summary_day(now_dt: Optional[datetime] = None) -> bool:
+    """Resumen mensual: el escaneo diario del primer lunes de cada mes."""
+    now = now_dt or datetime.now(timezone.utc)
+    return UNIVERSE_MODE not in ("global_1000", "global_mega") and now.weekday() == 0 and now.day <= 7
+
+
+def build_buffett_telegram_report(
+    results: List[Dict[str, Any]], failed_count: int, total_scanned: int, sells: List[Dict[str, Any]],
+) -> str:
+    date_str = datetime.now(timezone.utc).strftime("%d/%m/%Y")
+    buys = [r for r in results if r.get("buffett_label") == brules.LABEL_BUY]
+    wish = [r for r in results if r.get("buffett_label") == brules.LABEL_WISH]
+    buys.sort(key=brules.rank_key)
+    wish.sort(key=lambda r: ((r.get("price") or 0) / r["buffett_buy_below"]) if r.get("buffett_buy_below") else 99)
+    lines = [
+        f"🏰 <b>RADAR BUFFETT v12 — {date_str}</b>",
+        f"<i>{len(results)} analizadas (de {total_scanned}) · 🏰 {len(buys)} COMPRAR · 👀 {len(wish)} lista de deseos</i>",
+    ]
+    if sells:
+        lines.append("\n🔴 <b>TESIS ROTA (vender si la tienes)</b>")
+        for r in sells[:8]:
+            lines.append(f"• <b>{esc_html(r['ticker'])}</b>: {esc_html(', '.join(r.get('buffett_thesis_reasons') or []))}")
+    if buys:
+        lines.append("\n🏰 <b>COMPRAR — negocios maravillosos a precio razonable</b>")
+        for idx, r in enumerate(buys[:BUFFETT_MAX_POSITIONS], start=1):
+            lines.append(format_buffett_opp(r, f"\n<b>#{idx} {esc_html(r['name'])} ({esc_html(r['ticker'])})</b> · <i>{esc_html(r['region'])}</i>"))
+        if len(buys) > BUFFETT_MAX_POSITIONS:
+            lines.append(f"\n<i>…y {len(buys) - BUFFETT_MAX_POSITIONS} más en la app (elige como máximo {BUFFETT_MAX_POSITIONS}).</i>")
+    else:
+        lines.append("\n😴 Hoy ningún negocio maravilloso está a precio razonable. Buffett espera.")
+    if wish:
+        lines.append("\n👀 <b>LISTA DE DESEOS (las más cerca de su precio de compra)</b>")
+        for r in wish[:8]:
+            bb = r.get("buffett_buy_below")
+            gap = f" ({((r['price'] / bb) - 1) * 100:+.0f}% por encima)" if bb else ""
+            lines.append(
+                f"• <b>{esc_html(r['ticker'])}</b> ({esc_html(r['name'][:22])}): {fmt_eur(r['price'], r.get('currency'))} → "
+                f"comprar &lt; {fmt_eur(bb, r.get('currency')) if bb else '—'}{gap}"
+            )
+    bt = load_buffett_backtest()
+    if bt.get("cagr_pct") is not None:
+        lines.append(
+            f"\n🧪 <i>Prueba histórica del método: {bt['cagr_pct']}%/año vs S&amp;P 500 {bt.get('sp500_cagr_pct')}%"
+            + (f" (con 15 empresas: {bt['cagr_15_pct']}%)" if bt.get("cagr_15_pct") is not None else "")
+            + ". No concluyente: tu base, la cartera indexada.</i>"
+        )
+    if failed_count > 0:
+        lines.append(f"<i>ℹ️ {failed_count} tickers omitidos por falta de datos o capitalización &lt; 1B USD.</i>")
+    return "\n".join(lines)
+
+
 def strong_alert_wording(verdict: Optional[str] = None) -> Dict[str, str]:
     """Textos de las alertas fuertes. Mientras la prueba histórica no VALIDE la estrategia, no se dice
     "ENTRAR YA" (sería una orden de compra que los datos no respaldan): se avisa como idea a estudiar."""
@@ -1036,6 +1280,10 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
         "eps_cagr_pct": round(stm["eps_cagr_pct"], 1) if stm["eps_cagr_pct"] is not None else None,
         "fcf_cagr_pct": round(stm["fcf_cagr_pct"], 1) if stm["fcf_cagr_pct"] is not None else None,
         "rev_cagr_pct": round(stm["rev_cagr_pct"], 1) if stm["rev_cagr_pct"] is not None else None,
+        "rev_yoy_pct": round(stm["rev_yoy_pct"], 1) if stm.get("rev_yoy_pct") is not None else None,
+        "roic_years": stm.get("roic_years") or [],
+        "op_margin_years": stm.get("op_margin_years") or [],
+        "fcf_years_values": stm.get("fcf_years_values") or [],
         "fcf_years_pos": stm["fcf_years_pos"],
         "fcf_years_total": stm["fcf_years_total"],
         "fcf_latest": fcf_latest_conv,
@@ -1629,7 +1877,7 @@ def send_fcm_urgent_alerts(entradas_ya: List[Dict[str, Any]]) -> int:
             plan_txt = f" · T1: {t1_str} | Salida: {plan['exit1']:.2f}€ | {sl_str}"
         else:
             plan_txt = ""
-        title = f"{strong_alert_wording()['push']}: {tkr} ({name})"
+        title = f"🏰 Nueva compra Buffett: {tkr} ({name})"
         body = (
             f"{oro_prefix}{price_txt} (52s: {dd_txt}) · Score {r.get('quality_score', '—')}/100{plan_txt}"
         )
@@ -2019,7 +2267,7 @@ def build_urgent_telegram_alert(entradas_ya: List[Dict[str, Any]], gap_pts: Opti
     wording = strong_alert_wording()
     lines = [
         wording["header"],
-        f"<i>{now_str} · Señal máxima del Radar Cocodrilo v11.6</i>",
+        f"<i>{now_str} · Señal máxima del Radar Cocodrilo v12.0</i>",
     ]
     if gap_pts is not None and gap_pts >= 12:
         lines.append(f"⚡ <b>MUY DESPLAZADA DEL RESTO:</b> saca <b>+{gap_pts:.0f} pts</b> de ventaja al siguiente valor.")
@@ -2043,7 +2291,7 @@ def build_telegram_report(
 
     if UNIVERSE_MODE == "custom":
         lines = [
-            f"🔎 <b>ANÁLISIS EXPRÉS COCODRILO v11.6 — {date_str}</b>",
+            f"🔎 <b>ANÁLISIS EXPRÉS COCODRILO v12.0 — {date_str}</b>",
             f"<i>Empresas analizadas: {len(results)}/{total_scanned}</i>",
         ]
         for r in results[:10]:
@@ -2070,7 +2318,7 @@ def build_telegram_report(
     ya_txt = f"🚨 {len(entradas_ya)} ENTRAR YA · " if entradas_ya else ""
     tier_summary = f"{ya_txt}🏆 {len(gangas)} Ganga · 🥇 {len(muy_buenas)} Muy buenas · 🥈 {len(buenas)} Buenas · 🟡 {len(watch)} Vigilar"
     lines = [
-        f"🐊 <b>RADAR COCODRILO PRO v11.6 — {date_str}</b>",
+        f"🐊 <b>RADAR COCODRILO PRO v12.0 — {date_str}</b>",
         f"<i>{esc_html(UNIVERSE_MODE.upper())} · {len(results)} analizadas (de {total_scanned}) · {tier_summary}</i>",
     ]
     if market_ctx and (market_ctx.get("vix") is not None or market_ctx.get("us10y_pct") is not None):
@@ -2787,7 +3035,7 @@ def update_alert_history(results: List[Dict[str, Any]], now_dt: Optional[datetim
 
     for r in results:
         tier = r.get("opportunity_tier")
-        is_top = tier in ("ENTRADA_YA", "GANGA") or bool(r.get("oro_puro"))
+        is_top = tier in ("ENTRADA_YA", "GANGA", brules.LABEL_BUY) or bool(r.get("oro_puro"))
         if not is_top:
             continue
         recent_dup = False
@@ -2993,7 +3241,7 @@ def main() -> None:
     t0 = time.time()
 
     if MERGE_DIR:
-        print(f"🧩 Cocodrilo Pro v11.6 — Fusionando bloques de {MERGE_DIR} (modo {UNIVERSE_MODE})")
+        print(f"🧩 Cocodrilo Pro v12.0 — Fusionando bloques de {MERGE_DIR} (modo {UNIVERSE_MODE})")
         results, total_scanned, failed, shard_elapsed = load_merged_shards(Path(MERGE_DIR))
         elapsed_total = max(shard_elapsed, round(time.time() - t0))
     else:
@@ -3007,7 +3255,7 @@ def main() -> None:
         if SHARD_TOTAL > 1:
             tickers = [sym for idx, sym in enumerate(all_tickers) if idx % SHARD_TOTAL == SHARD_INDEX]
             print(
-                f"🐊 Cocodrilo Pro v11.6 | Modo: {UNIVERSE_MODE} | Shard {SHARD_INDEX + 1}/{SHARD_TOTAL} "
+                f"🐊 Cocodrilo Pro v12.0 | Modo: {UNIVERSE_MODE} | Shard {SHARD_INDEX + 1}/{SHARD_TOTAL} "
                 f"| Empresas: {len(tickers)} (total universo: {len(all_tickers)})"
             )
             results, failed = run_scan_batch(tickers)
@@ -3030,7 +3278,7 @@ def main() -> None:
                 raise RuntimeError(f"Shard {SHARD_INDEX} devolvió 0 empresas válidas.")
             return
 
-        print(f"🐊 Escáner Cocodrilo Pro v11.6 | Modo: {UNIVERSE_MODE} | Empresas: {len(all_tickers)} | Hilos: {MAX_WORKERS}")
+        print(f"🐊 Escáner Cocodrilo Pro v12.0 | Modo: {UNIVERSE_MODE} | Empresas: {len(all_tickers)} | Hilos: {MAX_WORKERS}")
         total_scanned = len(all_tickers)
         results, failed = run_scan_batch(all_tickers)
         elapsed_total = round(time.time() - t0)
@@ -3046,9 +3294,14 @@ def main() -> None:
         r["conviction_score"] = compute_conviction_score(r)
     results.sort(key=lambda r: (status_order.get(r["status"], 9), -(r["conviction_score"] or 0)))
 
-    # Compras de directivos (Insider Buying) + Auditoría oficial SEC EDGAR en candidatas top
-    insider_targets = results[:12] if UNIVERSE_MODE == "custom" else [r for r in results if r["status"] == "OPORTUNIDAD"][:15]
-    sec_targets = results[:12] if UNIVERSE_MODE == "custom" else [r for r in results if r["status"] == "OPORTUNIDAD"][:40]
+    # Método Buffett: primera evaluación (antes de verificar cuentas oficiales)
+    for r in results:
+        apply_buffett(r)
+    buffett_buys_pre = sorted([r for r in results if r.get("buffett_label") == brules.LABEL_BUY], key=brules.rank_key)
+
+    # Compras de directivos (Insider Buying) + Auditoría oficial SEC EDGAR de todas las candidatas a COMPRAR
+    insider_targets = results[:12] if UNIVERSE_MODE == "custom" else buffett_buys_pre[:15]
+    sec_targets = results[:12] if UNIVERSE_MODE == "custom" else buffett_buys_pre[:60]
     for r in insider_targets:
         buys, ins_status = check_insider_buying(r["ticker"])
         r["insider_buys_90d"] = buys
@@ -3074,9 +3327,8 @@ def main() -> None:
             targets = results[:8]
         else:
             max_ai = 8 if (UNIVERSE_MODE in ("global_mega", "global_1000") or URGENT_ONLY) else 6
-            targets = [r for r in results if r["status"] == "OPORTUNIDAD"][:max_ai]
-            if not targets and not URGENT_ONLY:
-                targets = [r for r in results if r["status"] == "VIGILAR"][:2]
+            # Gemini solo resume noticias y riesgos de las candidatas a COMPRAR (no decide nada)
+            targets = [r for r in buffett_buys_pre if r.get("sec_verified") is not False][:max_ai]
 
         for idx_t, r in enumerate(targets):
             ai_status["attempted"] += 1
@@ -3100,76 +3352,45 @@ def main() -> None:
                 ai_status["last_error"] = ai_err
             time.sleep(2.5)
 
-    tier_order = {"ENTRADA_YA": 0, "GANGA": 1, "MUY_BUENA": 2, "BUENA": 3, None: 9}
-    backtest_verdict = load_backtest_verdict()
+    # Método Buffett: etiqueta definitiva tras la verificación SEC. Sustituye a los niveles antiguos.
+    label_order = {brules.LABEL_BUY: 0, brules.LABEL_WISH: 1, None: 9}
+    buffett_bt = load_buffett_backtest()
     for r in results:
         r["conviction_score"] = compute_conviction_score(r)
-        tier = classify_opportunity_tier(r)
-        tier = enforce_official_verification(r, tier)
-        sec_fail_us = (r.get("region") == "EE. UU." and r.get("sec_verified") is not True)
-        if tier == "ENTRADA_YA" and (
-            r.get("sec_verified") is False
-            or sec_fail_us
-            or r.get("is_cyclical_risk")
-            or r.get("forward_ok") is not True
-            or r.get("eps_rev_status") == "CUT"
-        ):
-            tier = "MUY_BUENA"
-        r["opportunity_tier"] = tier
-        r["oro_puro"] = is_oro_puro(r)
+        finalize_buffett_label(r)
+        r["opportunity_tier"] = r.get("buffett_label")
+        r["oro_puro"] = False
         r["quality_valuation"] = classify_quality_valuation_quadrant(r)
-        r["backtest_verdict"] = backtest_verdict
-        r["max_position_pct"] = recommended_position_pct(r, backtest_verdict)
+        r["backtest_verdict"] = buffett_bt.get("code")
+        r["max_position_pct"] = buffett_position_pct(r, buffett_bt)
 
-    results.sort(
-        key=lambda r: (
-            status_order.get(r["status"], 9),
-            tier_order.get(r["opportunity_tier"], 9),
-            -(r["conviction_score"] or 0),
-        )
-    )
+    results.sort(key=lambda r: (label_order.get(r.get("buffett_label"), 9),) + brules.rank_key(r))
 
-    entradas_ya = [r for r in results if r.get("opportunity_tier") == "ENTRADA_YA"]
-    opps_all = [r for r in results if r["status"] == "OPORTUNIDAD"]
+    entradas_ya = [r for r in results if r.get("buffett_label") == brules.LABEL_BUY]
+    opps_all = entradas_ya
     gap_pts = None
-    if len(entradas_ya) >= 1 and len(opps_all) >= 2:
-        gap_pts = round((opps_all[0].get("conviction_score") or 0) - (opps_all[1].get("conviction_score") or 0), 1)
 
     if URGENT_ONLY:
+        # El método Buffett no necesita vigilancia intradía: solo avisa de compras NUEVAS (sin repetir en 30 días)
         cooldown_map = load_alert_cooldown()
-        new_entradas, suppressed_tkrs = filter_new_urgent_alerts(entradas_ya, cooldown_map)
-        if new_entradas:
-            urgent_msg = build_urgent_telegram_alert(new_entradas, gap_pts)
-            send_telegram(urgent_msg)
-            send_fcm_urgent_alerts(new_entradas)
-            save_alert_cooldown(new_entradas, cooldown_map)
-            print(f"🚨 ALERTA MÁXIMA enviada ({len(new_entradas)} nuevas ENTRAR YA).")
-            if URGENT_DOUBLE_PING and strong_alert_wording()["validated"]:
-                time.sleep(25)
-                tickers_str = ", ".join(r["ticker"] for r in new_entradas[:3])
-                send_telegram(f"🔔🚨 <b>RECORDATORIO URGENTE COCODRILO:</b> revisa <b>{esc_html(tickers_str)}</b> ahora mismo (zona ENTRAR YA).")
-        elif TEST_MODE:
-            sil_txt = f" (silenciadas por cooldown: {', '.join(suppressed_tkrs)})" if suppressed_tkrs else ""
-            send_telegram(
-                f"🛡️ <b>Vigilante Intradía OK</b> ({len(results)} analizadas): sin novedades en 🚨 ENTRAR YA{esc_html(sil_txt)}."
-            )
-            send_fcm_push(
-                title="🛡️ Cocodrilo Intradía OK (Prueba)",
-                body=f"{len(results)} revisadas: sin novedades en ENTRAR YA{sil_txt}.",
-                ticker=None,
-                tier="TEST",
-            )
-            print(f"✅ Chequeo intradía OK (sin novedades{sil_txt}).")
-        else:
-            print(f"😴 Intradía sin novedades ENTRAR YA (silenciadas: {suppressed_tkrs or 'ninguna'}). Silencio total.")
+        new_buys = filter_new_buffett_alerts(entradas_ya, cooldown_map, "BUY:")
+        if new_buys:
+            msg_b = build_buffett_alert(new_buys, [])
+            if msg_b:
+                send_telegram(msg_b)
+            send_fcm_urgent_alerts(new_buys)
+            save_buffett_alerts(new_buys, cooldown_map, "BUY:")
         return
 
     counts = {
-        "entrada_ya": len(entradas_ya),
-        "gangas": sum(1 for r in results if r["opportunity_tier"] == "GANGA"),
-        "muy_buenas": sum(1 for r in results if r["opportunity_tier"] == "MUY_BUENA"),
-        "buenas": sum(1 for r in results if r["opportunity_tier"] == "BUENA"),
-        "oportunidades": len(opps_all),
+        "comprar": len(entradas_ya),
+        "lista_deseos": sum(1 for r in results if r.get("buffett_label") == brules.LABEL_WISH),
+        "tesis_vender": sum(1 for r in results if r.get("buffett_thesis") == brules.THESIS_SELL),
+        "entrada_ya": 0,
+        "gangas": 0,
+        "muy_buenas": 0,
+        "buenas": 0,
+        "oportunidades": sum(1 for r in results if r["status"] == "OPORTUNIDAD"),
         "vigilar": sum(1 for r in results if r["status"] == "VIGILAR"),
         "calidad_cara": sum(1 for r in results if r["status"] == "CALIDAD_CARA"),
         "descartadas": sum(1 for r in results if r["status"] == "DESCARTADA"),
@@ -3193,6 +3414,9 @@ def main() -> None:
         "market_context": market_ctx,
         "ai_status": ai_status,
         "counts": counts,
+        "method": "buffett",
+        "buffett_rules": brules.RULES_VERSION,
+        "buffett_settings": {"part_max_pct": BUFFETT_PART_MAX_PCT, "max_positions": BUFFETT_MAX_POSITIONS},
         "companies": web_companies,
     }
     json_payload = json.dumps(summary, indent=2, ensure_ascii=False)
@@ -3211,21 +3435,31 @@ def main() -> None:
             f"({len(results)} analizadas, {len(web_companies)} en web, {elapsed_total}s)"
         )
 
-    if entradas_ya and UNIVERSE_MODE != "custom":
+    sells = find_thesis_breaks(results) if UNIVERSE_MODE != "custom" else []
+    if UNIVERSE_MODE != "custom":
         cooldown_map = load_alert_cooldown()
-        new_entradas, _ = filter_new_urgent_alerts(entradas_ya, cooldown_map)
-        if new_entradas:
-            send_telegram(build_urgent_telegram_alert(new_entradas, gap_pts))
-            send_fcm_urgent_alerts(new_entradas)
-            save_alert_cooldown(new_entradas, cooldown_map)
+        new_buys = filter_new_buffett_alerts(entradas_ya, cooldown_map, "BUY:")
+        new_sells = filter_new_buffett_alerts(sells, cooldown_map, "SELL:")
+        alert_msg = build_buffett_alert(new_buys, new_sells)
+        if alert_msg:
+            send_telegram(alert_msg)
+            if new_buys:
+                send_fcm_urgent_alerts(new_buys)
+            save_buffett_alerts(new_buys, cooldown_map, "BUY:")
+            save_buffett_alerts(new_sells, cooldown_map, "SELL:")
             time.sleep(2)
 
-    msg = build_telegram_report(results, failed, ai_status, total_scanned, market_ctx)
+    if UNIVERSE_MODE == "custom":
+        msg = build_telegram_report(results, failed, ai_status, total_scanned, market_ctx)
+    elif TEST_MODE or is_monthly_summary_day():
+        msg = build_buffett_telegram_report(results, failed, total_scanned, sells)
+    else:
+        msg = None   # Buffett: sin informe diario; solo avisos de compra nueva / tesis rota (arriba) y resumen mensual
     if msg:
         send_telegram(msg)
         print("✅ Alerta enviada a Telegram.")
     else:
-        print("😴 Sin oportunidades hoy y TEST_MODE=false.")
+        print("😴 Sin informe hoy (Buffett: solo avisos de compra/venta y resumen mensual).")
 
 
 if __name__ == "__main__":

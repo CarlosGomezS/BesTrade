@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
-<title>Cocodrilo Pro v11.6 — Gestor Patrimonial EUR</title>
+<title>Cocodrilo Pro v12 Buffett — Gestor Patrimonial EUR</title>
 <style>
 :root{
   --bg:#000000;
@@ -1143,7 +1143,7 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
       <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></div>
       <div class="brand-txt">
         <h1>COCODRILO PRO</h1>
-        <small id="appSubtitle">ORÁCULO <span class="ver-tag">v11.6</span></small>
+        <small id="appSubtitle">ORÁCULO <span class="ver-tag">v12</span></small>
       </div>
     </div>
     <div class="appbar-right">
@@ -1223,19 +1223,17 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
       <h2 class="hero-title" id="heroTitle" title="Tocar para ver oportunidades">Buscando gangas de calidad…</h2>
       <p class="hero-sub" id="heroSub">Caja real (-SBC), Piotroski clásico + adaptado, verificación SEC y margen de seguridad.</p>
       <div class="kpi-row">
-        <div class="kpi g" data-quick="OPORTUNIDAD"><span><i class="kdot g"></i>Oportun.</span><strong id="kOpp">0</strong></div>
-        <div class="kpi y" data-quick="VIGILAR"><span><i class="kdot y"></i>Vigilar</span><strong id="kWatch">0</strong></div>
+        <div class="kpi g" data-quick="TIER:COMPRAR"><span><i class="kdot g"></i>🏰 Comprar</span><strong id="kOpp">0</strong></div>
+        <div class="kpi y" data-quick="TIER:LISTA_DESEOS"><span><i class="kdot y"></i>👀 Deseos</span><strong id="kWatch">0</strong></div>
         <div class="kpi" data-quick="ALL"><span><i class="kdot b"></i>Analizadas</span><strong id="kTotal">0</strong></div>
       </div>
     </div>
 
     <div class="chips-scroll" id="quickChips">
       <button class="fchip active" data-filter="ALL">Todas</button>
-      <button class="fchip" data-filter="ORO_PURO">Oro Puro</button>
-      <button class="fchip" data-filter="QUAD:EXCELENTE_PRECIO_RAZONABLE">Calidad + Precio</button>
-      <button class="fchip" data-filter="TIER:ENTRADA_YA">Entrar ya</button>
-      <button class="fchip" data-filter="TIER:GANGA">Gangas</button>
-      <button class="fchip" data-filter="OPORTUNIDAD">Oportunidades</button>
+      <button class="fchip" data-filter="TIER:COMPRAR">🏰 Comprar</button>
+      <button class="fchip" data-filter="TIER:LISTA_DESEOS">👀 Lista de deseos</button>
+      <button class="fchip" data-filter="THESIS:VENDER">🔴 Tesis rota</button>
       <button class="fchip" data-filter="INSIDERS">Directivos</button>
       <button class="fchip" data-filter="VIGILAR">En vigilancia</button>
       <button class="fchip" data-filter="AI_ONLY">Con IA</button>
@@ -1465,7 +1463,7 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
   <section class="view" id="view-hist">
     <div class="panel" id="backtestPanel">
       <div class="eyebrow">¿Habría funcionado en el pasado? · Cuentas oficiales SEC desde 2014</div>
-      <h3 style="margin:4px 0 6px">🧪 Fiabilidad de la estrategia</h3>
+      <h3 style="margin:4px 0 6px">🧪 Fiabilidad del método Buffett</h3>
       <div id="backtestHost"><div class="empty" style="padding:14px">Cargando prueba histórica…</div></div>
     </div>
     <div class="panel">
@@ -2867,6 +2865,12 @@ function getQuadrantInfo(c){
 function statusBadge(c){
   const st = typeof c === 'string' ? c : c.status;
   const tier = typeof c === 'object' ? c.opportunity_tier : null;
+  if(typeof c === 'object' && c){
+    if(c.buffett_thesis === 'VENDER' && c.buffett_wonderful === false && (c.roic_years||[]).length) return '<span class="pill red">🔴 TESIS ROTA</span>';
+    if(c.buffett_label === 'COMPRAR') return '<span class="pill ganga">🏰 COMPRAR</span>';
+    if(c.buffett_label === 'LISTA_DESEOS') return '<span class="pill gold">👀 LISTA DE DESEOS</span>';
+    if(c.buffett_label === null && c.buffett_rules) return '<span class="pill blue">· No Buffett</span>';
+  }
   if(st==='OPORTUNIDAD'){
     if(tier==='ENTRADA_YA') return btVerdictCode() === 'VALIDADA'
       ? '<span class="pill entrar-ya">🚨 ENTRAR YA</span>'
@@ -2889,56 +2893,138 @@ function secBadge(c){
   return '';
 }
 
+// ===================== MÉTODO BUFFETT (v12) =====================
+const BUFFETT_PART_MAX = 20;      // % máximo del patrimonio en la parte Buffett
+const BUFFETT_MAX_POS = 8;        // máximo de empresas
+const PATRIMONIO_KEY = 'cocodriloApp.patrimonioEur';
+
+function getPatrimonioEur(){
+  try { const v = parseFloat(localStorage.getItem(PATRIMONIO_KEY)); if(Number.isFinite(v) && v >= 100) return Math.round(v); } catch(e) {}
+  return 10000;
+}
+
+function fosoSection(c){
+  if(!c || !Array.isArray(c.buffett_checks) || !c.buffett_checks.length) return '';
+  const yrs = (arr, suf) => (Array.isArray(arr) && arr.length) ? arr.slice(0, 4).map(v => `${Math.round(v)}${suf}`).join(' · ') : '—';
+  const fcfs = Array.isArray(c.fcf_years_values) ? c.fcf_years_values : [];
+  const thesis = c.buffett_thesis === 'VENDER' ? `<div class="notice bad" style="margin:8px 0 0">🔴 <b>Tesis rota:</b> ${esc((c.buffett_thesis_reasons||[]).join(', '))}</div>`
+    : c.buffett_thesis === 'REVISAR' ? `<div class="notice warn" style="margin:8px 0 0">🔎 <b>Revisar (aviso):</b> ${esc((c.buffett_thesis_reasons||[]).join(', '))}</div>` : '';
+  return `<div class="notice ${c.buffett_wonderful ? 'good' : 'info'}" style="margin-bottom:10px">
+    <b>🏰 El foso (ventaja duradera)</b> — ${c.buffett_wonderful ? 'negocio maravilloso' : 'no cumple todas las reglas'}
+    <div style="font-size:12px;line-height:1.55;margin-top:6px">
+      ROIC por año: <b>${yrs(c.roic_years, '%')}</b><br>
+      Margen operativo por año: <b>${yrs(c.op_margin_years, '%')}</b><br>
+      FCF positivo: <b>${fcfs.filter(v => v > 0).length}/${fcfs.length || '—'} años</b> · Ventas: <b>${c.rev_cagr_pct ?? '—'}%/año</b>
+    </div>
+    <div style="font-size:12px;line-height:1.55;margin-top:6px">${c.buffett_checks.map(k => `${k.ok ? '✅' : '❌'} ${esc(k.text)}`).join('<br>')}</div>
+    ${c.buffett_no_sec ? '<div style="font-size:11.5px;margin-top:6px">⚠️ Sin cruce SEC: verifica tú las cuentas anuales antes de comprar.</div>' : ''}
+    ${thesis}
+  </div>`;
+}
+
 // ===================== FIABILIDAD (BACKTEST) =====================
 const BT_SIZE_FACTOR = { VALIDADA: 1.0, PROMETEDORA: 0.5, PENDIENTE: 0.33, NO_VALIDADA: 0.0 };
 const BT_BASE_POS = { ORO_PURO: 4, ENTRADA_YA: 3, GANGA: 2, MUY_BUENA: 1, BUENA: 0 };
 
+function btBuffett(){
+  const bb = backtestData && backtestData.buffett;
+  if(!bb) return null;
+  return bb[bb.app_strategy || 'buffett_v2_8'] || null;
+}
+
 function btVerdictCode(){
-  const code = backtestData && backtestData.verdict ? String(backtestData.verdict.code || '').toUpperCase() : '';
+  const b = btBuffett();
+  const code = b && b.verdict ? String(b.verdict.code || '').toUpperCase() : '';
   return BT_SIZE_FACTOR.hasOwnProperty(code) ? code : 'PENDIENTE';
 }
 
 function btVerdictPill(code){
   if(code === 'VALIDADA') return '<span class="pill">✅ VALIDADA</span>';
   if(code === 'PROMETEDORA') return '<span class="pill gold">🟡 PROMETEDORA</span>';
-  if(code === 'NO_VALIDADA') return '<span class="pill red">⛔ NO VALIDADA</span>';
+  if(code === 'NO_VALIDADA') return '<span class="pill red">⛔ NO DEMOSTRADA</span>';
   return '<span class="pill blue">⏳ PENDIENTE</span>';
 }
 
+function btVsIndexText(){
+  const b = btBuffett();
+  const spy = backtestData && backtestData.benchmarks && backtestData.benchmarks.sp500 ? backtestData.benchmarks.sp500.stats.cagr_pct : null;
+  if(!b || !b.stats) return 'prueba histórica pendiente';
+  const b15 = backtestData.buffett && backtestData.buffett.buffett_v2_15 && backtestData.buffett.buffett_v2_15.stats;
+  const c15 = b15 && b15.cagr_pct !== null && b15.cagr_pct !== undefined ? `; con 15 empresas, ${btFmtPct(b15.cagr_pct, false)}` : '';
+  return `en 2014-hoy rindió ${btFmtPct(b.stats.cagr_pct, false)}/año frente a ${btFmtPct(spy, false)} del S&P 500${c15} — no concluyente: pocas compras y depende de unas pocas grandes ganadoras`;
+}
+
 function maxPositionPctFor(c){
-  if(c && c.max_position_pct !== undefined && c.max_position_pct !== null && c.backtest_verdict === btVerdictCode()) return Number(c.max_position_pct);
-  const key = c && c.oro_puro ? 'ORO_PURO' : (c && c.opportunity_tier) || '';
-  return Math.round((BT_BASE_POS[key] || 0) * BT_SIZE_FACTOR[btVerdictCode()] * 100) / 100;
+  if(!c || c.buffett_label !== 'COMPRAR') return 0;
+  if(c.max_position_pct !== undefined && c.max_position_pct !== null) return Number(c.max_position_pct);
+  const b = btBuffett();
+  const full = b && (['VALIDADA','PROMETEDORA'].includes(btVerdictCode()) || ['MEJOR','SIMILAR'].includes(b.vs_index));
+  return Math.round((BUFFETT_PART_MAX / BUFFETT_MAX_POS) * (full ? 1 : 0.5) * 100) / 100;
 }
 
 function maxPositionNotice(c){
-  if(!c || c.status !== 'OPORTUNIDAD') return '';
+  if(!c || !c.buffett_rules) return '';
+  if(c.buffett_label !== 'COMPRAR') return '';
   const pct = maxPositionPctFor(c);
-  const code = btVerdictCode();
-  const why = code === 'VALIDADA' ? 'estrategia validada con 10 años de historia'
-    : code === 'PROMETEDORA' ? 'prueba histórica prometedora: tamaño a la mitad'
-    : code === 'NO_VALIDADA' ? 'la prueba histórica NO demuestra ventaja'
-    : 'prueba histórica pendiente: tamaño reducido';
-  if(pct <= 0){
-    return `<div class="notice warn" style="margin:10px 0 0">⚖️ <b>Peso máximo: 0%</b> — solo vigilar (${why}).</div>`;
-  }
-  return `<div class="notice ${code === 'VALIDADA' ? 'good' : 'warn'}" style="margin:10px 0 0">⚖️ <b>Peso máximo: ${pct}% de tu patrimonio invertido</b> en esta idea (${why}).<br><small>Todo lo que sigas de la app, junto, ≤ 20% · Máx. 35% de eso en un mismo sector · Nunca dinero que necesites en 5 años.</small></div>`;
+  return `<div class="notice ${btVerdictCode() === 'VALIDADA' ? 'good' : 'warn'}" style="margin:10px 0 0">⚖️ <b>Peso: ${pct}% de tu patrimonio invertido</b> en esta empresa (parte Buffett ≤ ${BUFFETT_PART_MAX}%, máx. ${BUFFETT_MAX_POS} empresas).<br><small>Este método ${esc(btVsIndexText())}. No está demostrado que gane al índice: tu base, la cartera indexada.</small></div>`;
 }
 
 function renderBacktestBanner(){
   const host = $('btBanner');
   if(!host) return;
+  const anyBuffett = (payload && Array.isArray(payload.companies)) ? payload.companies.some(c => c.buffett_rules) : false;
+  if(!anyBuffett && !btBuffett()){ host.innerHTML = ''; return; }
   const code = btVerdictCode();
-  const anyOpp = (payload && Array.isArray(payload.companies)) ? payload.companies.some(c => c.status === 'OPORTUNIDAD') : false;
-  if(!anyOpp && code !== 'NO_VALIDADA'){ host.innerHTML = ''; return; }
-  const txt = code === 'VALIDADA' ? 'Estrategia validada con datos históricos. Respeta los pesos máximos.'
-    : code === 'PROMETEDORA' ? 'Prueba histórica prometedora pero no concluyente: pesos a la mitad.'
-    : code === 'NO_VALIDADA' ? 'La prueba histórica NO demuestra ventaja: usa las señales solo como ideas a estudiar.'
-    : 'Prueba histórica en curso: pesos reducidos hasta tener el resultado.';
-  const cls = code === 'VALIDADA' ? 'good' : code === 'NO_VALIDADA' ? 'bad' : 'warn';
-  host.innerHTML = `<div class="notice ${cls}" style="margin:0 0 10px;cursor:pointer" id="btBannerBox">🧪 <b>Fiabilidad:</b> ${btVerdictPill(code)} ${txt} <u>Ver detalle</u></div>`;
+  const cls = code === 'VALIDADA' ? 'good' : 'warn';
+  host.innerHTML = `<div class="notice ${cls}" style="margin:0 0 10px;cursor:pointer" id="btBannerBox">🏰 <b>Método Buffett:</b> ${btVerdictPill(code)} ${esc(btVsIndexText())}. Úsalo para como máximo el ${BUFFETT_PART_MAX}% de tu patrimonio. <u>Ver detalle</u></div>`;
   const box = $('btBannerBox');
   if(box) box.onclick = () => switchView('hist');
+}
+
+function buffettPanelHtml(bt){
+  const bb = bt.buffett || {};
+  const main = bb[bb.app_strategy || 'buffett_v2_8'];
+  if(!main) return '<div class="notice warn">⏳ La prueba histórica del método Buffett v2 aún no se ha ejecutado.</div>';
+  const b = bt.benchmarks || {};
+  const tbl = 'style="width:100%;border-collapse:collapse;font-size:12px" class="bt-tbl"';
+  const row = (lbl, st) => {
+    const x = (st && st.stats) || {};
+    return `<tr><td>${lbl}</td><td><b>${btFmtPct(x.cagr_pct)}</b></td><td>${btFmtPct(x.max_dd_pct, false)}</td><td>${btFmtPct(x.worst_12m_pct, false)}</td></tr>`;
+  };
+  const ev = main.events || {};
+  const code = btVerdictCode();
+  const buys = (main.buys || []).slice(-12).reverse().map(x => `${esc(x.month)} <b>${esc(x.ticker)}</b>`).join(' · ');
+  const sells = (main.sells || []).slice(-8).reverse().map(x => `${esc(x.month)} <b>${esc(x.ticker)}</b> (${btFmtPct(x.gain_pct)}, ${esc(x.reason)})`).join('<br>');
+  const chart = btChartSvg(bt, [
+    { name: 'Buffett v2 (la app)', data: main.equity || [], color: '#22c55e' },
+    { name: 'S&P 500', data: (b.sp500 || {}).equity || [], color: '#60a5fa' },
+    { name: 'Mismo universo', data: (b.universo_igual_peso || {}).equity || [], color: '#94a3b8' },
+  ]);
+  return `
+    <div class="notice ${code === 'VALIDADA' ? 'good' : 'warn'}" style="margin:0 0 10px">${btVerdictPill(code)} <b>${esc((main.verdict || {}).label || '')}</b><br>
+      <small>Reglas idénticas a las de la app (${esc(bt.backtest_version || '')}) · ${esc((bt.period || {}).start || '')} → ${esc((bt.period || {}).end || '')} · ${(bt.universe || {}).with_prices || '—'} empresas de EE. UU.</small></div>
+    ${chart}
+    <div class="eyebrow" style="margin:12px 0 4px">Rentabilidad anual · peor caída · peor año</div>
+    <table ${tbl}><tr style="color:var(--muted)"><td></td><td>Anual</td><td>Caída máx.</td><td>Peor 12m</td></tr>
+      ${row('🏰 Buffett v2 · 8 empresas (la app)', main)}
+      ${row('Buffett v2 · 15 empresas', bb.buffett_v2_15)}
+      ${row('Buffett v1 (reglas iniciales)', bb.buffett_real)}
+      ${row('🔵 S&P 500', b.sp500)}
+      ${row('MSCI World', b.msci_world)}
+      ${row('⚪ Mismo universo a partes iguales', b.universo_igual_peso)}
+    </table>
+    <div class="mini4" style="margin-top:10px">
+      <div class="mcell"><span>Compras</span><b>${ev.n ?? '—'}</b></div>
+      <div class="mcell"><span>Baten al S&P (3 años)</span><b>${btFmtPct(ev.hit_rate_vs_sp500_36m_pct, false)}</b></div>
+      <div class="mcell"><span>Rent. media 3 años</span><b>${btFmtPct(ev.avg_return_36m_pct)}</b></div>
+      <div class="mcell"><span>Pierden a 3 años</span><b>${btFmtPct(ev.loss_rate_36m_pct, false)}</b></div>
+    </div>
+    <div class="eyebrow" style="margin:12px 0 4px">Las pruebas que debía superar</div>
+    <div style="font-size:12.5px;line-height:1.55">${((main.verdict || {}).reasons || []).map(esc).join('<br>')}</div>
+    <div class="notice info" style="margin-top:10px;font-size:12px">ℹ️ <b>Cómo leerlo:</b> la prueba usa las empresas que existen hoy (sesgo de supervivencia), en dólares y sin impuestos. En la vida real el resultado suele ser algo peor. Por eso la parte Buffett no debería pasar del ${BUFFETT_PART_MAX}% de tu patrimonio.</div>
+    ${buys ? `<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px">Últimas compras de la prueba</summary><div style="font-size:12px;line-height:1.6;margin-top:6px">${buys}</div></details>` : ''}
+    ${sells ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12.5px">Ventas por tesis rota</summary><div style="font-size:12px;line-height:1.6;margin-top:6px">${sells}</div></details>` : ''}
+    <div style="font-size:11.5px;color:var(--muted);margin-top:8px">Cartera actual de la prueba: ${(main.final_holdings || []).map(esc).join(', ') || '—'}</div>`;
 }
 
 function btFmtPct(v, plus = true){
@@ -2947,12 +3033,12 @@ function btFmtPct(v, plus = true){
   return `${plus && n > 0 ? '+' : ''}${n.toFixed(1)}%`;
 }
 
-function btChartSvg(bt){
-  const series = [
+function btChartSvg(bt, customSeries){
+  const series = (customSeries || [
     { name: 'Señales fuertes', data: (bt.strategies.fuertes || {}).equity || [], color: '#22c55e' },
     { name: 'Mismo universo', data: (bt.benchmarks.universo_igual_peso || {}).equity || [], color: '#94a3b8' },
     { name: 'S&P 500', data: (bt.benchmarks.sp500 || {}).equity || [], color: '#60a5fa' },
-  ].filter(s => s.data.length > 1);
+  ]).filter(s => s.data.length > 1);
   if(!series.length) return '';
   const W = 340, H = 160, P = 6;
   const all = series.flatMap(s => s.data.filter(v => v !== null && Number.isFinite(v)));
@@ -2987,7 +3073,7 @@ function renderBacktestPanel(){
     const x = (st && st.stats) || {};
     return `<tr><td>${lbl}</td><td><b>${btFmtPct(x.cagr_pct)}</b></td><td>${btFmtPct(x.max_dd_pct, false)}</td><td>${btFmtPct(x.worst_12m_pct, false)}</td>${extra}</tr>`;
   };
-  const code = btVerdictCode();
+  const code = String((bt.verdict || {}).code || 'PENDIENTE').toUpperCase();   // veredicto de la lógica ANTIGUA
   const cls = code === 'VALIDADA' ? 'good' : code === 'NO_VALIDADA' ? 'bad' : 'warn';
   const sizing = Object.entries(BT_BASE_POS).filter(([k, v0]) => v0 > 0).map(([k, v0]) => {
     const lbl = { ORO_PURO: '👑 ORO PURO', ENTRADA_YA: '🚨 ENTRAR YA', GANGA: '🏆 GANGA', MUY_BUENA: 'MUY BUENA' }[k] || k;
@@ -3019,13 +3105,14 @@ function renderBacktestPanel(){
     <div style="font-size:11.5px;color:var(--muted);margin-top:4px">Peor señal: ${btFmtPct(ev.worst_return_12m_pct)} · Mejor: ${btFmtPct(ev.best_return_12m_pct)} · Ventaja anual vs universo: ${btFmtPct((s.fuertes || {}).excess_vs_universe_pct_year)} (t = ${(s.fuertes || {}).excess_vs_universe_t ?? '—'})</div>
     <div class="eyebrow" style="margin:12px 0 4px">Las 6 pruebas para fiarte</div>
     <div style="font-size:12.5px;line-height:1.55">${(v.reasons || []).map(esc).join('<br>')}</div>
-    <div class="eyebrow" style="margin:12px 0 4px">Reglas de inversión según este resultado</div>
-    <table ${tbl}><tr style="color:var(--muted)"><td>Señal</td><td>Peso máx. por idea</td></tr>${sizing || '<tr><td colspan="2">0% — solo seguimiento</td></tr>'}</table>
-    <div style="font-size:11.5px;color:var(--muted);margin-top:4px">Todo lo de la app junto ≤ 20% de tu patrimonio invertido · ≤ 35% de eso en un sector · El resto, en tu cartera indexada.</div>
+    <div style="font-size:11.5px;color:var(--muted);margin-top:8px">Esta lógica (comprar tras caídas fuertes) se retiró en la v12 por no superar la prueba.</div>
     ${recent ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12.5px">Últimas señales fuertes del backtest</summary>
       <table ${tbl}><tr style="color:var(--muted)"><td>Mes</td><td>Empresa</td><td>Señal</td><td>12m</td><td>vs univ.</td></tr>${recent}</table></details>` : ''}
     <details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px">⚠️ Limitaciones (léelas)</summary>
       <div style="font-size:12px;line-height:1.5;margin-top:6px">• ${(bt.limitations || []).map(esc).join('<br>• ')}</div></details>`;
+  const oldHtml = host.innerHTML;
+  host.innerHTML = buffettPanelHtml(bt)
+    + `<details style="margin-top:14px"><summary style="cursor:pointer;font-size:12.5px">📉 Comparación: la lógica antigua de la app (comprar caídas)</summary><div style="margin-top:8px">${oldHtml}</div></details>`;
 }
 
 function trendBadge(c){
@@ -3220,7 +3307,10 @@ function cardHTML(rawC, includeNote = false){
   const warns = c.data_warnings || [];
   const quad = getQuadrantInfo(c);
   const ddColor = (c.drawdown_52w_pct||0) <= -20 ? '#4ade80' : (c.drawdown_52w_pct||0) <= -10 ? '#facc15' : '#7b869a';
-  const cardCls = c.opportunity_tier === 'ENTRADA_YA' ? 'opp entrar-ya'
+  const cardCls = c.buffett_label === 'COMPRAR' ? 'opp ganga'
+    : c.buffett_label === 'LISTA_DESEOS' ? 'opp'
+    : c.buffett_rules ? ''
+    : c.opportunity_tier === 'ENTRADA_YA' ? 'opp entrar-ya'
     : (c.opportunity_tier === 'GANGA' ? 'opp ganga' : (c.status==='OPORTUNIDAD' ? 'opp' : ''));
   const pioClassicTxt = (c.piotroski_classic_score !== null && c.piotroski_classic_score !== undefined)
     ? `${c.piotroski_classic_score}/${c.piotroski_classic_max}`
@@ -3363,7 +3453,10 @@ function getFiltered(){
       const qCode = c.quality_valuation?.quadrant_code || (getQuadrantInfo(c).cls === 'q-good' ? 'EXCELENTE_PRECIO_RAZONABLE' : '');
       if(qCode !== targetQ) return false;
     }
-    else if(activeFilter === 'TIER:ENTRADA_YA'){ if(c.opportunity_tier !== 'ENTRADA_YA') return false; }
+    else if(activeFilter === 'TIER:COMPRAR'){ if(c.buffett_label !== 'COMPRAR') return false; }
+    else if(activeFilter === 'TIER:LISTA_DESEOS'){ if(c.buffett_label !== 'LISTA_DESEOS') return false; }
+    else if(activeFilter === 'THESIS:VENDER'){ if(c.buffett_thesis !== 'VENDER') return false; }
+    else if(activeFilter === 'TIER:ENTRADA_YA'){ if(c.buffett_label !== 'COMPRAR' && c.opportunity_tier !== 'ENTRADA_YA') return false; }
     else if(activeFilter === 'TIER:GANGA'){ if(c.opportunity_tier !== 'GANGA' && c.opportunity_tier !== 'ENTRADA_YA') return false; }
     else if(activeFilter === 'INSIDERS'){ if(!((c.insider_buys_90d||0) > 0)) return false; }
     else if(activeFilter === 'AI_ONLY'){ if(!c.ai_check) return false; }
@@ -3374,7 +3467,7 @@ function getFiltered(){
     return true;
   });
   const order = { OPORTUNIDAD:0, VIGILAR:1, CALIDAD_CARA:2, DESCARTADA:3 };
-  const tierOrder = { ENTRADA_YA:0, GANGA:1, MUY_BUENA:2, BUENA:3 };
+  const tierOrder = { COMPRAR:0, LISTA_DESEOS:1, ENTRADA_YA:2, GANGA:3, MUY_BUENA:4, BUENA:5 };
   out.sort((rawA, rawB) => {
     const a = getLiveCompanyView(rawA), b = getLiveCompanyView(rawB);
     if(sort==='score') return (b.quality_score||0)-(a.quality_score||0);
@@ -3416,39 +3509,27 @@ function getCleanPositionName(pos, c, lq){
 }
 
 function evaluatePortfolioSignal(pos, c, pnlPct, levels){
-  const curEur = levels?.curPriceEur;
-  const slEur = levels?.stopLossEur;
-  const ex1Eur = levels?.exit1Eur;
-  const ex2Eur = levels?.exit2Eur;
-  const isThesis = !!levels?.isThesisOnly;
-
-  const brokenThesis = c && (
-    c.sec_verified === false ||
-    (!c.passes_quality && (c.quality_score < 65 || (c.hard_fails||[]).length > 0))
-  );
-  if(brokenThesis){
-    return { kind:'sell', label:'🚨 SALIR / TESIS ROTA: cayó la calidad o falló la verificación SEC', badge:'<span class="pill red">SALIR · TESIS ROTA</span>' };
-  }
-  if(c && c.eps_rev_status === 'CUT'){
-    return { kind:'ok', label:'🔎 REVISAR TESIS: los analistas están recortando el beneficio previsto — comprueba el motivo antes de ampliar', badge:'<span class="pill gold">REVISAR</span>' };
-  }
-  if(!isThesis && curEur && slEur && curEur <= slEur){
-    return { kind:'sell', label:`🛑 STOP LOSS (${slEur.toFixed(2)} €) ALCANZADO: llevas ${pnlPct.toFixed(1)}% — cortar pérdidas o revalidar tesis hoy`, badge:'<span class="pill red">STOP LOSS</span>' };
-  }
-  if(curEur && ex2Eur && curEur >= ex2Eur && Number.isFinite(pnlPct) && pnlPct >= 12){
-    return { kind:'profit', label:`💰 SALIDA TOTAL (${ex2Eur.toFixed(2)} €): llevas +${pnlPct.toFixed(1)}% — valorar recoger beneficios`, badge:'<span class="pill gold">SALIDA TOTAL</span>' };
-  }
-  if(curEur && ex1Eur && curEur >= ex1Eur && Number.isFinite(pnlPct) && pnlPct >= 15){
-    return { kind:'profit', label:`🎯 SALIDA PARCIAL 50% (${ex1Eur.toFixed(2)} €): alcanzó valor justo (+${pnlPct.toFixed(1)}%) — valorar vender la mitad`, badge:'<span class="pill gold">VENDER 50%</span>' };
-  }
-  const slTxt = isThesis ? 'Modo Solo Tesis (sin stop mecánico)' : `Stop ${slEur ? slEur.toFixed(2) + ' €' : '—'}`;
+  // v12 Método Buffett: comprar y mantener. Se vende SOLO si se rompe el negocio (nunca por precio).
   if(!c){
-    return { kind:'ok', label:`Mantener · Salida ref. ${ex1Eur ? ex1Eur.toFixed(2) + ' €' : '—'} · ${slTxt}`, badge:'<span class="pill blue">MANTENER</span>' };
+    return { kind:'ok', label:'Mantener · sin datos del escáner para esta empresa (revisa sus cuentas anuales)', badge:'<span class="pill blue">MANTENER</span>' };
   }
-  if(c.status === 'OPORTUNIDAD'){
-    return { kind:'add', label:`🟢 Zona atractiva (puedes ampliar) · Salida 1 en ${ex1Eur ? ex1Eur.toFixed(2) + ' €' : '—'} · ${slTxt}`, badge:'<span class="pill">ZONA COMPRA</span>' };
+  const reasons = (c.buffett_thesis_reasons || []).join(', ');
+  if(c.buffett_thesis === 'VENDER'){
+    return { kind:'sell', label:`🔴 VENDER: se ha roto la tesis (${reasons || 'el negocio se ha deteriorado'})`, badge:'<span class="pill red">🔴 VENDER</span>' };
   }
-  return { kind:'ok', label:`✅ Negocio sano — mantener hasta ${ex1Eur ? ex1Eur.toFixed(2) + ' €' : '—'} (${slTxt})`, badge:'<span class="pill blue">MANTENER</span>' };
+  if(c.sec_verified === false){
+    return { kind:'ok', label:'🔎 REVISAR: las cuentas no cuadran con la SEC — compruébalo antes de ampliar', badge:'<span class="pill gold">REVISAR</span>' };
+  }
+  if(c.buffett_thesis === 'REVISAR'){
+    return { kind:'ok', label:`🔎 REVISAR (aviso, no venta): ${reasons}. Si se repite el año que viene, pasará a VENDER`, badge:'<span class="pill gold">REVISAR</span>' };
+  }
+  if(c.eps_rev_status === 'CUT'){
+    return { kind:'ok', label:'🔎 Vigilar: los analistas recortan el beneficio previsto (no es motivo de venta por sí solo)', badge:'<span class="pill gold">VIGILAR</span>' };
+  }
+  if(c.buffett_label === 'COMPRAR'){
+    return { kind:'add', label:'🏰 Negocio maravilloso a precio razonable: mantener (puedes ampliar sin pasar del peso máximo)', badge:'<span class="pill">🏰 MANTENER · COMPRAR</span>' };
+  }
+  return { kind:'ok', label:'✅ Tesis intacta: mantener. Sin stop ni objetivo de venta: se vende solo si se rompe el negocio', badge:'<span class="pill blue">MANTENER</span>' };
 }
 
 function computePositionView(pos){
@@ -3512,11 +3593,12 @@ function computePositionView(pos){
 function renderRadarView(){
   updateSourceSwitchUI();
   const all = payload.companies || [];
-  const entrarYaN = all.filter(x => x.opportunity_tier === 'ENTRADA_YA').length;
-  const gangaN = all.filter(x => x.opportunity_tier === 'GANGA').length;
-  const oroN = all.filter(x => x.oro_puro).length;
-  const oppN = all.filter(x => x.status === 'OPORTUNIDAD').length;
-  const watchN = all.filter(x => x.status === 'VIGILAR').length;
+  const isBuffettData = all.some(x => x.buffett_rules);
+  const entrarYaN = all.filter(x => isBuffettData ? x.buffett_label === 'COMPRAR' : x.opportunity_tier === 'ENTRADA_YA').length;
+  const gangaN = isBuffettData ? 0 : all.filter(x => x.opportunity_tier === 'GANGA').length;
+  const oroN = isBuffettData ? 0 : all.filter(x => x.oro_puro).length;
+  const oppN = isBuffettData ? entrarYaN : all.filter(x => x.status === 'OPORTUNIDAD').length;
+  const watchN = isBuffettData ? all.filter(x => x.buffett_label === 'LISTA_DESEOS').length : all.filter(x => x.status === 'VIGILAR').length;
 
   const mBar = $('marketBar'), mc = liveMarketContext || payload.market_context;
   if(mc && (mc.vix !== null || mc.us10y_pct !== null)){
@@ -3537,7 +3619,7 @@ function renderRadarView(){
   let sellAlerts = 0;
   portfolio.forEach(p => {
     const pv = computePositionView(p);
-    if(pv.sig.kind === 'sell' || pv.sig.kind === 'profit') sellAlerts++;
+    if(pv.sig.kind === 'sell') sellAlerts++;
   });
   const bFav = $('badgeFav');
   if(sellAlerts > 0){ bFav.className = 'nav-badge red show'; bFav.textContent = `!${sellAlerts}`; }
@@ -3556,10 +3638,17 @@ function renderRadarView(){
   $('heroCard').classList.toggle('urgent-hero', entrarYaN > 0);
   const webTrimNote = (payload.total_ok && all.length && payload.total_ok > all.length) ? ` · ${all.length} en web/${payload.total_ok}` : '';
   $('heroEyebrow').textContent = `${fmtShortDate(payload.generated_at) || 'Sin fecha'} · ${(payload.universe_mode||'global').toUpperCase()}${webTrimNote} · ${fmtVer(payload.scanner_version)}`;
-  if(entrarYaN > 0){
-    $('heroTitle').textContent = btVerdictCode() === 'VALIDADA'
-      ? `🚨 ${entrarYaN} señal${entrarYaN===1?'':'es'} de ENTRAR YA (${oppN} oport.)`
-      : `🔎 ${entrarYaN} idea${entrarYaN===1?'':'s'} top para estudiar (${oppN} oport.)`;
+  if(isBuffettData){
+    $('heroCard').classList.toggle('urgent-hero', false);
+    if(entrarYaN > 0){
+      $('heroTitle').textContent = `🏰 ${entrarYaN} negocio${entrarYaN===1?'':'s'} maravilloso${entrarYaN===1?'':'s'} a precio razonable`;
+      $('heroSub').textContent = `Elige como máximo ${BUFFETT_MAX_POS} y no pases del ${BUFFETT_PART_MAX}% de tu patrimonio. Comprar y mantener; vender solo si se rompe el negocio.`;
+    } else {
+      $('heroTitle').textContent = `😴 Hoy ningún negocio maravilloso está a precio razonable`;
+      $('heroSub').textContent = `${watchN} en tu lista de deseos esperando su precio. Buffett espera con paciencia.`;
+    }
+  } else if(entrarYaN > 0){
+    $('heroTitle').textContent = `🔎 ${entrarYaN} idea${entrarYaN===1?'':'s'} top para estudiar (${oppN} oport.)`;
     $('heroSub').textContent = 'Calidad élite + gran descuento + cuentas oficiales SEC verificadas.';
   } else if(oroN > 0){
     $('heroTitle').textContent = `👑 ${oroN} señal${oroN===1?'':'es'} ORO PURO (${oppN} oport.)`;
@@ -3658,7 +3747,7 @@ function renderMapView(){
   const pts = list.filter(c => c.discount_vs_base_pct !== null && c.discount_vs_base_pct !== undefined).slice(0, 220).reverse();
   pts.forEach(c => {
     const cx = xMap(c.discount_vs_base_pct).toFixed(1), cy = yMap(c.quality_score).toFixed(1);
-    const isU = c.opportunity_tier === 'ENTRADA_YA';
+    const isU = c.opportunity_tier === 'ENTRADA_YA' || c.buffett_label === 'COMPRAR';
     const col = isU ? '#f43f5e' : (c.opportunity_tier === 'GANGA' ? '#93c5fd' : statusColor(c.status));
     const r = isU ? 8.5 : c.opportunity_tier === 'GANGA' ? 7.6 : c.status==='OPORTUNIDAD' ? 6.5 : c.status==='VIGILAR' ? 5.2 : 4;
     html += `<circle data-dot="${esc(c.ticker)}" cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="${c.status==='DESCARTADA'?.45:.95}" stroke="${isU?'#ffffff':'#05070b'}" stroke-width="${isU?2:1.2}" style="cursor:pointer"></circle>`;
@@ -3851,6 +3940,7 @@ function computeSmartAllocation(risk){
 
     let score = (c.conviction_score || c.quality_score || 70)
       + (c.oro_puro ? 28 : 0)
+      + (c.buffett_label === 'COMPRAR' ? 30 : c.buffett_label === 'LISTA_DESEOS' ? 8 : 0)
       + (c.opportunity_tier === 'ENTRADA_YA' ? 20 : c.opportunity_tier === 'GANGA' ? 10 : 0);
 
     if(action === 'AMPLIAR' && curW < 15) score += 7;
@@ -4492,6 +4582,7 @@ function renderHistoryView(){
     };
     const tiers = [
       ['ORO PURO', enriched.filter(e => e.tier === 'ORO_PURO')],
+      ['🏰 COMPRAR (Buffett)', enriched.filter(e => e.tier === 'COMPRAR')],
       ['ENTRAR YA', enriched.filter(e => e.tier === 'ENTRADA_YA')],
       ['GANGA', enriched.filter(e => e.tier === 'GANGA')]
     ];
@@ -4549,6 +4640,7 @@ function renderHistoryView(){
     const r = e._liveRet;
     const col = r > 0 ? '#4ade80' : r < 0 ? '#f43f5e' : '#7b869a';
     const badge = e.tier === 'ORO_PURO' ? '<span class="pill ganga">👑 ORO PURO</span>'
+      : e.tier === 'COMPRAR' ? '<span class="pill ganga">🏰 COMPRAR</span>'
       : e.tier === 'ENTRADA_YA' ? '<span class="pill entrar-ya">🚨 ENTRAR YA</span>'
       : '<span class="pill ganga">🏆 GANGA</span>';
     const bm = e.benchmarks || {};
@@ -4778,6 +4870,7 @@ function openModal(ticker, skipLiveRefresh = false){
       <span style="font-size:10.5px;opacity:.9">${eff.isLive?'⚡ ':''}<b>${fmtEur(c.price, c.currency)}</b>${liveChangePill(eff.changePct)}</span>
     </div>
 
+    ${fosoSection(c)}
     ${(c.earnings_days!==null && c.earnings_days!==undefined && c.earnings_days<=10) ? `<div class="notice bad"><b>📅 OJO RESULTADOS PRÓXIMOS:</b> presenta cuentas en <b>${c.earnings_days} días</b> (${esc(c.earnings_date)}). Evita meter todo el capital antes de resultados.</div>` : ''}
     ${c.oro_puro ? `<div class="notice good"><b>👑 SEÑAL ORO PURO (1-2/AÑO):</b> doble verificación superada (calidad élite + SEC MATCH ≤15% + Piotroski + Forward Check + Tribunal IA favorable).</div>` : ''}
 
@@ -4841,26 +4934,12 @@ function openModal(ticker, skipLiveRefresh = false){
     ${maxPositionNotice(c)}
     <div class="tool-box">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <div class="eyebrow">Plan Operativo Trade Republic (100% EUR)</div>
+        <div class="eyebrow">🏰 Plan Buffett · comprar y mantener (EUR)</div>
         <span id="planActionPill" class="pill blue" style="font-size:9.5px">Plan en €</span>
       </div>
-      <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:8px;margin-top:9px">
-        <div>
-          <span style="display:block;font-size:10.5px;color:var(--muted);margin-bottom:4px">Capital (€ · Bote: ${cashPot.toFixed(0)} €)</span>
-          <input class="finput" id="planBudget" type="number" min="10" step="10" value="${cashPot >= 10 ? Math.round(cashPot) : 80}" style="height:36px">
-        </div>
-        <div>
-          <span style="display:block;font-size:10.5px;color:var(--muted);margin-bottom:4px">Stop Loss</span>
-          <select class="finput" id="planSlSel" style="height:36px;padding:0 8px">
-            <option value="THESIS" ${stopLossMode==='THESIS'?'selected':''}>Solo Tesis (Buffett · Sin stop)</option>
-            <option value="AUTO" ${stopLossMode==='AUTO'?'selected':''}>Táctico Auto (Volatilidad / 52s)</option>
-            <option value="12" ${stopLossMode==='12'?'selected':''}>-12% (Ajustado)</option>
-            <option value="15" ${stopLossMode==='15'?'selected':''}>-15% (Moderado)</option>
-            <option value="18" ${stopLossMode==='18'?'selected':''}>-18% (Fijo)</option>
-            <option value="20" ${stopLossMode==='20'?'selected':''}>-20% (Amplio)</option>
-            <option value="25" ${stopLossMode==='25'?'selected':''}>-25% (Value largo)</option>
-          </select>
-        </div>
+      <div style="margin-top:9px">
+        <span style="display:block;font-size:10.5px;color:var(--muted);margin-bottom:4px">Tu patrimonio invertido TOTAL (€) — índices + acciones</span>
+        <input class="finput" id="planBudget" type="number" min="100" step="100" value="${getPatrimonioEur()}" style="height:36px">
       </div>
       <div id="planOut"></div>
     </div>
@@ -4899,56 +4978,47 @@ function openModal(ticker, skipLiveRefresh = false){
   }
 
   const updatePlan = () => {
-    const budgetEur = Math.max(10, parseFloat($('planBudget').value) || (cashPot >= 10 ? Math.round(cashPot) : 80));
-    const selMode = String($('planSlSel')?.value || stopLossMode || 'AUTO').trim().toUpperCase();
-    if(selMode !== stopLossMode){
-      stopLossMode = selMode;
-      localStorage.setItem(STORE.STOP_LOSS_PCT, stopLossMode);
-    }
-    const pl = computeTradePlanEur(c, budgetEur, null, selMode);
-    if(!pl){
-      $('planOut').innerHTML = `<div class="notice warn" style="margin-top:8px">Sin tipo de cambio EUR válido para ${esc(c.currency)}: plan en EUR desactivado hasta disponer de FX.</div>`;
+    const patrimonio = Math.max(100, parseFloat($('planBudget').value) || getPatrimonioEur());
+    try { localStorage.setItem(PATRIMONIO_KEY, String(Math.round(patrimonio))); } catch(e) {}
+    const pct = maxPositionPctFor(c);
+    const priceEur = toEur(c.price, c.currency);
+    const buyBelowEur = c.buffett_buy_below ? toEur(c.buffett_buy_below, c.currency) : null;
+    const pill = $('planActionPill');
+    if(priceEur === null || priceEur === undefined){
+      $('planOut').innerHTML = `<div class="notice warn" style="margin-top:8px">Sin tipo de cambio EUR válido para ${esc(c.currency)}.</div>`;
       return;
     }
-    const pill = $('planActionPill');
+    const amount = patrimonio * pct / 100;
+    const shares = amount > 0 ? amount / priceEur : 0;
     if(pill){
-      if(pl.exceedsCashPot){
-        pill.className = 'pill gold';
-        pill.textContent = `SIMULACIÓN (Bote: ${cashPot.toFixed(0)} €)`;
-      } else if(pl.inBuyZone){
-        pill.className = 'pill';
-        pill.textContent = `ENTRAR T1 HOY (${pl.m1.toFixed(0)} €)`;
-      } else {
-        pill.className = 'pill gold';
-        pill.textContent = `ESPERAR A ≤ ${pl.p1.toFixed(2)} €`;
-      }
+      if(c.buffett_label === 'COMPRAR' && pct > 0){ pill.className = 'pill'; pill.textContent = `🏰 COMPRAR (${amount.toFixed(0)} €)`; }
+      else if(c.buffett_label === 'LISTA_DESEOS'){ pill.className = 'pill gold'; pill.textContent = buyBelowEur ? `👀 ESPERAR A ≤ ${buyBelowEur.toFixed(2)} €` : '👀 LISTA DE DESEOS'; }
+      else { pill.className = 'pill red'; pill.textContent = 'No cumple Buffett'; }
     }
-    const t1Tag = pl.inBuyZone ? 'Hoy' : 'Al tocar obj.';
-    const potWarn = pl.exceedsCashPot
-      ? `<div class="notice warn" style="margin:8px 0 0;font-size:11px">⚠️ Estás simulando <b>${pl.budget.toFixed(0)} €</b>, pero tu Bote real tiene <b>${cashPot.toFixed(0)} €</b>. No comprometas más liquidez de la disponible.</div>`
-      : '';
-    $('planOut').innerHTML = `
-      ${potWarn}
-      <div style="font-size:10.5px;color:var(--muted);margin-top:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em">1 · Con cuánto entrar y a qué precio (3 tramos)</div>
-      <div class="tranche-grid" style="margin-top:6px">
-        <div class="tcard"><span>Tramo 1 (35%) · ${t1Tag}</span><b>${pl.m1.toFixed(0)} €</b><small style="color:var(--muted)">a ${pl.p1.toFixed(2)} € (${pl.s1.toFixed(3)} acc.)</small></div>
-        <div class="tcard"><span>Tramo 2 (35%) · -12%</span><b>${pl.m2.toFixed(0)} €</b><small style="color:var(--muted)">a ${pl.p2.toFixed(2)} € (${pl.s2.toFixed(3)} acc.)</small></div>
-        <div class="tcard"><span>Tramo 3 (30%) · Pánico</span><b>${pl.m3.toFixed(0)} €</b><small style="color:var(--muted)">a ${pl.p3.toFixed(2)} € (${pl.s3.toFixed(3)} acc.)</small></div>
-      </div>
-      <div style="font-size:11px;color:var(--muted);margin-top:6px;text-align:center">Precio medio si entran los 3 tramos: <b style="color:#93c5fd">${pl.avgEntryEur.toFixed(2)} €</b> (${pl.totalShares.toFixed(3)} acc.)</div>
-
-      <div style="font-size:10.5px;color:var(--muted);margin-top:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em">2 · En qué precio salir (Take Profit) y Stop Loss</div>
-      <div class="exit-grid" style="margin-top:6px">
-        <div class="ecard tp1"><span>Salida 1 · Vender 50%</span><b>${pl.exit1Eur.toFixed(2)} €</b><small style="color:#bfdbfe">+${pl.exit1Pct.toFixed(1)}% (Valor justo)</small></div>
-        <div class="ecard tp2"><span>Salida Total · 100%</span><b>${pl.exit2Eur.toFixed(2)} €</b><small style="color:#bbf7d0">+${pl.exit2Pct.toFixed(1)}% (Est. +${pl.estProfitEur.toFixed(0)} €)</small></div>
-        <div class="ecard sl"><span>${pl.isThesisOnly ? 'Salida · Solo Tesis' : 'Stop Loss · Salida'}</span><b>${pl.isThesisOnly ? 'Sin Stop' : pl.stopLossEur.toFixed(2) + ' €'}</b><small style="color:#fecdd3">${pl.isThesisOnly ? 'Ref. técnica: ' + pl.stopLossEur.toFixed(2) + ' €' : pl.stopLossPct.toFixed(1) + '% (' + esc(pl.slReason) + ')'}</small></div>
-      </div>
-      <div style="font-size:10.5px;color:var(--muted);margin-top:8px;line-height:1.45;text-align:center">
-        Ratio Riesgo / Beneficio: <b style="color:#ffffff">1 : ${pl.riskReward.toFixed(1)}</b> · Riesgo máx.: <b style="color:#fda4af">-${pl.maxRiskEur.toFixed(0)} €</b> · Sal también si se rompe la tesis (Score &lt; 65 o SEC MISMATCH).
-      </div>`;
+    const sellRules = 'Vender solo si se rompe el negocio: ROIC &lt; 10%, FCF negativo o margen hundido <b>2 años seguidos</b>, o 2 fallos a la vez (p. ej. ROIC bajo + deuda &gt; 3x). Un fallo aislado = 🔎 REVISAR, no vender.';
+    let body = '';
+    if(c.buffett_label === 'COMPRAR' && pct > 0){
+      body = `
+        <div class="tranche-grid" style="margin-top:8px">
+          <div class="tcard"><span>Importe recomendado</span><b>${amount.toFixed(0)} €</b><small style="color:var(--muted)">${pct}% de tu patrimonio</small></div>
+          <div class="tcard"><span>Acciones aprox.</span><b>${shares.toFixed(3)}</b><small style="color:var(--muted)">a ${priceEur.toFixed(2)} €</small></div>
+          <div class="tcard"><span>Comprar hasta</span><b>${buyBelowEur ? buyBelowEur.toFixed(2) + ' €' : '—'}</b><small style="color:var(--muted)">precio razonable</small></div>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.5">
+          • Puedes comprarlo de una vez o en 2 mitades (hoy y dentro de 3-6 meses).<br>
+          • <b>Sin stop loss ni objetivo de venta.</b> Las caídas de precio no son motivo para vender.<br>
+          • ${sellRules}<br>
+          • Máximo ${BUFFETT_MAX_POS} empresas y ${BUFFETT_PART_MAX}% de tu patrimonio en total en la parte Buffett.
+        </div>`;
+    } else if(c.buffett_label === 'LISTA_DESEOS'){
+      const gap = buyBelowEur ? ((priceEur / buyBelowEur) - 1) * 100 : null;
+      body = `<div class="notice warn" style="margin-top:8px">👀 <b>Negocio maravilloso, pero hoy está caro.</b> ${buyBelowEur ? `Pasaría a COMPRAR por debajo de <b>${buyBelowEur.toFixed(2)} €</b> (${gap > 0 ? '+' : ''}${gap.toFixed(0)}% sobre ese precio).` : ''} ${c.region === 'EE. UU.' && c.sec_verified !== true ? 'O cuando se verifiquen sus cuentas en la SEC.' : ''}</div>`;
+    } else {
+      body = `<div class="notice bad" style="margin-top:8px">No es un «negocio maravilloso» según las reglas Buffett (mira «El foso» arriba). No es para la parte Buffett.</div>`;
+    }
+    $('planOut').innerHTML = body;
   };
   $('planBudget').oninput = updatePlan;
-  if($('planSlSel')) $('planSlSel').onchange = () => { updatePlan(); renderRadarView(); };
   updatePlan();
 
   $('mAskAgentBtn').onclick = () => {
@@ -6595,7 +6665,8 @@ $('cloudPill').onclick = () => { if(ghToken) cloudPull(true, true); else switchV
 $('goConfigBtn').onclick = () => switchView('app');
 $('heroTitle').onclick = () => {
   const all = payload.companies || [];
-  if(all.some(x => x.opportunity_tier === 'ENTRADA_YA')) activeFilter = 'TIER:ENTRADA_YA';
+  if(all.some(x => x.buffett_label === 'COMPRAR')) activeFilter = 'TIER:COMPRAR';
+  else if(all.some(x => x.opportunity_tier === 'ENTRADA_YA')) activeFilter = 'TIER:ENTRADA_YA';
   else if(all.some(x => x.oro_puro)) activeFilter = 'ORO_PURO';
   else if(all.some(x => x.status === 'OPORTUNIDAD')) activeFilter = 'OPORTUNIDAD';
   else return;

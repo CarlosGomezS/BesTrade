@@ -1,9 +1,8 @@
 name: Radar Cocodrilo Vigilante Intradía (ENTRAR YA)
 
 on:
-  schedule:
-    # Lunes a Viernes durante sesiones de Europa y EE. UU. (horas UTC)
-    - cron: '35 9,11,13,15,16,17,18,19,20 * * 1-5'
+  # v12 Método Buffett: vigilancia intradía DESACTIVADA (comprar y mantener no necesita mirar la bolsa cada hora).
+  # Solo se puede lanzar a mano desde Actions.
   workflow_dispatch:
     inputs:
       test_mode:

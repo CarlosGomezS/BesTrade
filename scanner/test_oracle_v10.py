@@ -481,6 +481,7 @@ class TestOracleV103(unittest.TestCase):
                 self.balance_sheet = pd.DataFrame({
                     "2025-12-31": [30e9, 2e9, 2e9, 18e9, 6e9, 12e9, 4e9],
                     "2024-12-31": [28e9, 2.5e9, 2.5e9, 16e9, 5e9, 10e9, 4.2e9],
+                    "2023-12-31": [26e9, 3.0e9, 3.0e9, 14e9, 4e9, 9e9, 4.4e9],
                 }, index=[
                     "Total Assets", "Total Debt", "Long Term Debt", "Stockholders Equity",
                     "Cash And Cash Equivalents", "Current Assets", "Current Liabilities",
@@ -536,11 +537,12 @@ class TestOracleV103(unittest.TestCase):
                 patch.object(bs, "get_market_context", return_value={"vix": 18.0, "us10y_pct": 4.2, "sp500_drawdown_pct": -3.0, "regime": "NORMAL", "summary": "OK"}),
                 patch.object(bs, "verify_with_sec_edgar", return_value=sec_ok),
                 patch.object(bs, "run_tribunal_ia", return_value=tribunal_ok),
-                patch.object(bs, "send_telegram", return_value=None),
+                patch.object(bs, "send_telegram", return_value=None) as tg_mock,
                 patch.object(bs.yf, "Ticker", side_effect=MockYFTicker),
                 patch.object(bs.time, "sleep", return_value=None),
             ):
                 bs.main()
+                tg_msgs = [str(c.args[0]) for c in tg_mock.call_args_list if c.args]
 
             latest_path = tmp_dir / "latest-scan.json"
             daily_path = tmp_dir / "daily-scan.json"
@@ -550,7 +552,8 @@ class TestOracleV103(unittest.TestCase):
             self.assertTrue(hist_path.exists())
 
             published = json.loads(latest_path.read_text(encoding="utf-8"))
-            self.assertEqual(published["scanner_version"], "v11.6-oraculo")
+            self.assertEqual(published["scanner_version"], "v12.0-buffett")
+            self.assertEqual(published["method"], "buffett")
             self.assertIn("fx_rates_eur", published)
             self.assertEqual(len(published["companies"]), 1)
 
@@ -562,7 +565,20 @@ class TestOracleV103(unittest.TestCase):
             self.assertEqual(c["forward_rev_growth_pct"], 9.0)
             self.assertEqual(c["piotroski_score"], 9)
             self.assertEqual(c["piotroski_max"], 9)
-            self.assertTrue(c["oro_puro"])
+            # v12: método Buffett (ORO PURO y niveles antiguos retirados)
+            self.assertFalse(c["oro_puro"])
+            self.assertIn(c["buffett_label"], ("COMPRAR", "LISTA_DESEOS", None))
+            self.assertEqual(c["opportunity_tier"], c["buffett_label"])
+            self.assertIn(c["buffett_thesis"], ("OK", "REVISAR", "VENDER"))
+            self.assertTrue(c["buffett_checks"])
+            self.assertTrue(c["roic_years"])
+            self.assertTrue(c["op_margin_years"])
+            self.assertTrue(c["fcf_years_values"])
+            self.assertTrue(any("RADAR BUFFETT" in m for m in tg_msgs))
+            self.assertFalse(any("ENTRAR YA" in m for m in tg_msgs))
+            if c["buffett_label"] == "COMPRAR":
+                self.assertGreater(c["max_position_pct"], 0)
+                self.assertTrue(any("NUEVA COMPRA" in m for m in tg_msgs))
             # v11.6: campos nuevos publicados en el JSON que lee la app
             self.assertEqual(c["eps_rev_status"], "STABLE")
             self.assertIn(c["trend_status"], ("SOBRE_SMA50", "BAJO_SMA50", "SIN_DATOS"))
@@ -573,7 +589,11 @@ class TestOracleV103(unittest.TestCase):
             self.assertIsNotNone(c["dcf"]["implied_growth_pct"])
             self.assertIn("ventas", c["dcf"]["growth_source"])
             hist_entries = json.loads(hist_path.read_text(encoding="utf-8"))["entries"]
-            self.assertEqual(hist_entries[0]["fundamentals_snapshot"]["scanner_version"], "v11.6-oraculo")
+            if c["buffett_label"] == "COMPRAR":
+                self.assertEqual(hist_entries[0]["fundamentals_snapshot"]["scanner_version"], "v12.0-buffett")
+                self.assertEqual(hist_entries[0]["tier"], "COMPRAR")
+            self._e2e_label = c["buffett_label"]
+            self.assertEqual(c["buffett_label"], "COMPRAR")   # negocio maravilloso a precio razonable, SEC verificada
 
 
     # --- 7) PIOTROSKI CLÁSICO (ACTIVOS MEDIOS Y TOLERANCIA CERO A AUSENCIAS) ---
