@@ -391,6 +391,7 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
                     out["owner_earnings_adjusted"] = True
 
             out["fcf_latest"] = use_vals[0]
+            out["fcf_years_values"] = [round(v, 0) for v in use_vals]   # más reciente primero (foso Buffett)
             ni_check = get_row_series(fin, ["Net Income", "Net Income Common Stockholders"])
             ni_latest = safe_float(ni_check.values[0]) if (ni_check is not None and len(ni_check) >= 1) else None
             sustained_growth = (
@@ -457,6 +458,18 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
         r_vals = [v for v in r_vals if v is not None and v > 0]
         if len(r_vals) >= 2:
             out["rev_cagr_pct"] = ((r_vals[0] / r_vals[-1]) ** (1.0 / (len(r_vals) - 1)) - 1.0) * 100.0
+            out["rev_yoy_pct"] = (r_vals[0] / r_vals[1] - 1.0) * 100.0
+
+    # 3C) Margen operativo año a año (más reciente primero) para medir la estabilidad del foso
+    if rev_s is not None:
+        ebit_tmp = get_row_series(fin, ["EBIT", "Operating Income"])
+        if ebit_tmp is not None:
+            margins_y: List[float] = []
+            for col in ebit_tmp.index.intersection(rev_s.index)[:4]:
+                e_v, r_v = safe_float(ebit_tmp.get(col)), safe_float(rev_s.get(col))
+                if e_v is not None and r_v and r_v > 0:
+                    margins_y.append(round(e_v / r_v * 100.0, 2))
+            out["op_margin_years"] = margins_y
 
     roic_list: List[float] = []
     if ebit_s is not None and eq_s is not None:

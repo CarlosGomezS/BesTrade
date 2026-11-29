@@ -276,7 +276,11 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(ev["split_factor"], 1.0)
         self.assertLess(ev["p_fcf"], 15)
         self.assertIsInstance(res["robust_variants"], list)
-        for bk in ("buffett_real", "buffett_sin_precio"):
+        self.assertEqual(res["buffett"]["app_strategy"], "buffett_v2_8")
+        self.assertIn(res["buffett"]["buffett_v2_8"]["vs_index"], ("MEJOR", "SIMILAR", "PEOR"))
+        self.assertIn("CHEAP", [b["ticker"] for b in res["buffett"]["buffett_v2_8"]["buys"]])
+        self.assertNotIn("FLAT", [b["ticker"] for b in res["buffett"]["buffett_v2_8"]["buys"]])
+        for bk in ("buffett_real", "buffett_sin_precio", "buffett_v2_8", "buffett_v2_15"):
             self.assertIn(res["buffett"][bk]["verdict"]["code"], ("VALIDADA", "PROMETEDORA", "NO_VALIDADA"))
             self.assertEqual(len(res["buffett"][bk]["equity"]), len(res["dates"]))
         self.assertIn("CHEAP", [b["ticker"] for b in res["buffett"]["buffett_real"]["buys"]])

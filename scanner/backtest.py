@@ -49,10 +49,12 @@ SCANNER_DIR = Path(__file__).resolve().parent
 if str(SCANNER_DIR) not in sys.path:
     sys.path.insert(0, str(SCANNER_DIR))
 
+import buffett_rules as br  # noqa: E402
 import buffett_scanner as bs  # noqa: E402
 import oracle_v10 as o10  # noqa: E402
 
-BACKTEST_VERSION = "bt-1.0"
+BACKTEST_VERSION = "bt-1.1"
+APP_STRATEGY = "buffett_v2_8"   # la estrategia que usa la app (su veredicto decide los avisos y tamaños)
 ROOT = SCANNER_DIR.parent
 OUT_BACKTEST_JSON = ROOT / "data" / "backtest.json"
 
@@ -172,6 +174,36 @@ def buffett_flags(state: Dict[str, Any], rec: Optional[Dict[str, Any]]) -> Dict[
     }
 
 
+def buffett_v2_flags(state: Dict[str, Any], rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Mismas reglas que la app (buffett_rules.evaluate) a partir de los datos point-in-time."""
+    stm = state.get("stm") or {}
+    dcf = (rec or {}).get("dcf") or {}
+    facts = {
+        "sector_profile": state.get("sector_profile"),
+        "roic_years": state.get("roic_years") or stm.get("roic_years"),
+        "fcf_years_values": stm.get("fcf_years_values"),
+        "op_margin_years": stm.get("op_margin_years"),
+        "rev_cagr_pct": stm.get("rev_cagr_pct"),
+        "rev_yoy_pct": stm.get("rev_yoy_pct"),
+        "net_debt_ebitda": stm.get("net_debt_ebitda"),
+        "ebitda_negative": stm.get("ebitda_negative"),
+        "quality_score": (rec or {}).get("quality_score"),
+        "passes_quality": (rec or {}).get("passes_quality"),
+        "price": (rec or {}).get("price"),
+        "discount_vs_base_pct": (rec or {}).get("discount_vs_base_pct"),
+        "p_fcf": (rec or {}).get("p_fcf"),
+        "dcf_base": dcf.get("intrinsic_base"),
+    }
+    ev = br.evaluate(facts)
+    return {
+        "wonderful": ev["buffett_wonderful"] and rec is not None,
+        "fair": ev["buffett_fair"],
+        "broken": ev["buffett_thesis"] == br.THESIS_SELL,
+        "quality": (rec or {}).get("quality_score") or 0,
+        "disc": (rec or {}).get("discount_vs_base_pct"),
+    }
+
+
 def simulate_buffett(
     months: List[pd.Period],
     flags_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]],
@@ -180,12 +212,15 @@ def simulate_buffett(
     ew_rets: List[Optional[float]],
     require_fair_price: bool = True,
     cost_pct: float = BT_COST_PCT,
+    max_positions: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Comprar y mantener: hasta 15 negocios maravillosos; solo se vende si la tesis se rompe.
 
     El dinero sin invertir está en el S&P 500. Sin reequilibrios: las ganadoras crecen solas.
     """
-    R = BUFFETT_RULES
+    R = dict(BUFFETT_RULES)
+    if max_positions:
+        R["max_positions"] = max_positions
     cost = cost_pct / 100.0
     positions: Dict[str, Dict[str, Any]] = {}
     cash = 1.0
@@ -1004,6 +1039,7 @@ def run_backtest(
     detail_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
     tier_counts: Dict[str, int] = {}
     buffett_flags_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
+    buffett_v2_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
 
     def bench_ret(series: Optional[pd.Series], m0: pd.Period, m1: pd.Period) -> Optional[float]:
         if series is None:
@@ -1018,6 +1054,7 @@ def run_backtest(
         as_of = m.to_timestamp(how="end").strftime("%Y-%m-%d")
         recs: List[Dict[str, Any]] = []
         bflags: Dict[str, Dict[str, Any]] = {}
+        bflags2: Dict[str, Dict[str, Any]] = {}
         for t, comp in companies.items():
             if not prices.has(t):
                 continue
@@ -1039,7 +1076,9 @@ def run_backtest(
                 recs.append(rec)
             if prices.price(t, m) is not None:
                 bflags[t] = buffett_flags(state, rec)
+                bflags2[t] = buffett_v2_flags(state, rec)
         buffett_flags_by_month[m] = bflags
+        buffett_v2_by_month[m] = bflags2
 
         # Universo a partes iguales (mismo sesgo de supervivencia que la estrategia)
         uni = [prices.ret(r["ticker"], m, m_next) for r in recs]
@@ -1210,19 +1249,23 @@ def run_backtest(
         }
 
     buffett: Dict[str, Any] = {"rules": BUFFETT_RULES, "validation": BUFFETT_VALIDATION, "registered": "2026-11-29"}
-    for bkey, need_price, blabel in (
-        ("buffett_real", True, "Buffett de verdad: negocios maravillosos a precio razonable, comprar y mantener"),
-        ("buffett_sin_precio", False, "Diagnóstico: los mismos negocios a cualquier precio"),
+    for bkey, need_price, blabel, flags_src, max_pos in (
+        ("buffett_real", True, "Buffett v1 (15 empresas): reglas iniciales", buffett_flags_by_month, 15),
+        ("buffett_sin_precio", False, "Diagnóstico v1: los mismos negocios a cualquier precio", buffett_flags_by_month, 15),
+        ("buffett_v2_8", True, "Buffett v2 (la app): 8 empresas, venta solo por 2 fallos", buffett_v2_by_month, 8),
+        ("buffett_v2_15", True, "Buffett v2 con 15 empresas", buffett_v2_by_month, 15),
     ):
-        sim = simulate_buffett(months, buffett_flags_by_month, prices, bench.get("sp500"), ew_rets, require_fair_price=need_price, cost_pct=cost_pct)
-        br = sim["rets"]
-        ex_u, t_u = excess_tstat(br, ew_rets)
-        ex_s, t_s = excess_tstat(br, bench_rets.get("sp500") or [])
-        h1 = excess_tstat(br[:half_idx], ew_rets[:half_idx])
-        h2 = excess_tstat(br[half_idx:], ew_rets[half_idx:])
+        sim = simulate_buffett(months, flags_src,
+                               prices, bench.get("sp500"), ew_rets, require_fair_price=need_price,
+                               cost_pct=cost_pct, max_positions=max_pos)
+        b_rets = sim["rets"]
+        ex_u, t_u = excess_tstat(b_rets, ew_rets)
+        ex_s, t_s = excess_tstat(b_rets, bench_rets.get("sp500") or [])
+        h1 = excess_tstat(b_rets[:half_idx], ew_rets[:half_idx])
+        h2 = excess_tstat(b_rets[half_idx:], ew_rets[half_idx:])
         entry = {
             "label": blabel,
-            "stats": perf_stats(br),
+            "stats": perf_stats(b_rets),
             "avg_positions": sim["avg_positions"],
             "excess_vs_universe_pct_year": ex_u, "excess_vs_universe_t": t_u,
             "excess_vs_sp500_pct_year": ex_s, "excess_vs_sp500_t": t_s,
@@ -1232,10 +1275,19 @@ def run_backtest(
             "buys": sim["buys"],
             "sells": sim["sells"],
             "final_holdings": sim["final_holdings"],
-            "equity": curve(br),
+            "equity": curve(b_rets),
         }
         entry["verdict"] = decide_buffett_verdict(entry, benchmarks["sp500"]["stats"])
+        sp_c = benchmarks["sp500"]["stats"].get("cagr_pct")
+        my_c = entry["stats"].get("cagr_pct")
+        entry["vs_index"] = (
+            "MEJOR" if (my_c is not None and sp_c is not None and my_c >= sp_c + 1.0)
+            else "SIMILAR" if (my_c is not None and sp_c is not None and my_c >= sp_c - 1.0)
+            else "PEOR"
+        )
         buffett[bkey] = entry
+    buffett["app_strategy"] = APP_STRATEGY
+    buffett["rules_v2"] = br.RULES
 
     recent_events.sort(key=lambda e: e["month"], reverse=True)
     res = {
@@ -1365,7 +1417,7 @@ def main() -> None:
     print(f"💾 {OUT_BACKTEST_JSON} | Veredicto: {v['code']} | Fuertes CAGR {s['cagr_pct']}% vs S&P {b['cagr_pct']}% vs universo {u['cagr_pct']}%")
     for r in v["reasons"]:
         print("   " + r)
-    for bk in ("buffett_real", "buffett_sin_precio"):
+    for bk in ("buffett_real", "buffett_sin_precio", "buffett_v2_8", "buffett_v2_15"):
         bb = payload["buffett"][bk]
         print(f"🎩 {bk}: {bb['verdict']['code']} | CAGR {bb['stats']['cagr_pct']}% | vs universo {bb['excess_vs_universe_pct_year']} (t={bb['excess_vs_universe_t']}) | compras {bb['events']['n']}")
         for r in bb["verdict"]["reasons"]:
