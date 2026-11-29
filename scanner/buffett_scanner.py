@@ -1,4 +1,4 @@
-"""Radar Cocodrilo Pro v11.4 — Gestor Patrimonial EUR (Warren Buffett & Charlie Munger).
+"""Radar Cocodrilo Pro v11.5 — Gestor Patrimonial EUR (Warren Buffett & Charlie Munger).
 
 Novedades v9:
 - Owner Earnings reales: descuenta Stock-Based Compensation (SBC) del FCF para evitar trampas en tech.
@@ -62,13 +62,14 @@ URGENT_ONLY = os.environ.get("URGENT_ONLY", "false").strip().lower() == "true"
 URGENT_DOUBLE_PING = os.environ.get("URGENT_DOUBLE_PING", "true").strip().lower() == "true"
 ALERT_COOLDOWN_DAYS = float(os.environ.get("ALERT_COOLDOWN_DAYS", "7"))
 ALERT_RETRIGGER_DROP_PCT = float(os.environ.get("ALERT_RETRIGGER_DROP_PCT", "5.0"))
-SCANNER_VERSION = "v11.4-oraculo"
+SCANNER_VERSION = "v11.5-oraculo"
+ROIC_OPERATING_CASH_PCT_SALES = 0.02  # Caja operativa necesaria (Damodaran): 2% de las ventas
 _RAW_BUDGET_ENV = (os.environ.get("DEFAULT_TRADE_BUDGET_EUR") or os.environ.get("CASH_POT_EUR") or "").strip()
 try:
     DEFAULT_TRADE_BUDGET_EUR: Optional[float] = float(_RAW_BUDGET_ENV) if (_RAW_BUDGET_ENV and float(_RAW_BUDGET_ENV) > 0) else None
 except Exception:
     DEFAULT_TRADE_BUDGET_EUR = None
-DEFAULT_STOP_LOSS_MODE = os.environ.get("DEFAULT_STOP_LOSS_MODE", "AUTO").strip().upper()
+DEFAULT_STOP_LOSS_MODE = os.environ.get("DEFAULT_STOP_LOSS_MODE", "THESIS").strip().upper()
 
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -316,6 +317,7 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
         "owner_earnings_adjusted": False,
         "fcf_cagr_pct": None,
         "eps_cagr_pct": None,
+        "rev_cagr_pct": None,
         "share_change_pct": None,
         "net_debt_ebitda": None,
         "ebitda_negative": False,
@@ -446,6 +448,15 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
     eq_s = get_row_series(bs, ["Stockholders Equity", "Total Equity Gross Minority Interest", "Common Stock Equity"])
     cash_s = get_row_series(bs, ["Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"])
 
+    rev_s = get_row_series(fin, ["Total Revenue", "Operating Revenue"])
+
+    # 3B) Crecimiento compuesto de VENTAS anuales (ancla del DCF; sin peticiones extra a Yahoo)
+    if rev_s is not None and len(rev_s) >= 2:
+        r_vals = [safe_float(v) for v in rev_s.values]
+        r_vals = [v for v in r_vals if v is not None and v > 0]
+        if len(r_vals) >= 2:
+            out["rev_cagr_pct"] = ((r_vals[0] / r_vals[-1]) ** (1.0 / (len(r_vals) - 1)) - 1.0) * 100.0
+
     roic_list: List[float] = []
     if ebit_s is not None and eq_s is not None:
         common_cols = ebit_s.index.intersection(eq_s.index)
@@ -454,15 +465,22 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
             eq = safe_float(eq_s.get(col))
             debt = safe_float(debt_s.get(col)) if (debt_s is not None and col in debt_s.index) else 0.0
             cash = safe_float(cash_s.get(col)) if (cash_s is not None and col in cash_s.index) else 0.0
+            revenue_col = safe_float(rev_s.get(col)) if (rev_s is not None and col in rev_s.index) else None
             if ebit is None or eq is None:
                 continue
+            # Estándar Damodaran: el 2% de las ventas es caja operativa necesaria; solo se resta el EXCESO.
+            # Sin ventas conocidas no se resta caja (ROIC más bajo, nunca inflado).
+            if revenue_col is not None and revenue_col > 0:
+                excess_cash = max(0.0, (cash or 0.0) - ROIC_OPERATING_CASH_PCT_SALES * revenue_col)
+            else:
+                excess_cash = 0.0
             tax_rate = 0.21
             if tax_s is not None and pretax_s is not None and col in tax_s.index and col in pretax_s.index:
                 tp, pt = safe_float(tax_s.get(col)), safe_float(pretax_s.get(col))
                 if tp is not None and pt is not None and pt > 0:
                     tax_rate = min(max(tp / pt, 0.05), 0.35)
             nopat = ebit * (1.0 - tax_rate)
-            invested_capital = (debt or 0.0) + eq - (cash or 0.0)
+            invested_capital = (debt or 0.0) + eq - excess_cash
             if invested_capital > 0:
                 roic_list.append((nopat / invested_capital) * 100.0)
 
@@ -490,14 +508,97 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
     return out
 
 
+DCF_MAX_GROWTH_PCT = 12.0          # Techo global de crecimiento años 1-5
+DCF_MIN_GROWTH_PCT = -6.0          # Si el negocio encoge, se proyecta encogiendo (sin suelo regalado del +2%)
+DCF_REVENUE_SPREAD_PP = 2.0        # El FCF no puede crecer más de ventas + 2 pp (mejora de márgenes razonable)
+DCF_DEFAULT_GROWTH_PCT = 3.0       # Sin ningún dato de crecimiento: supuesto prudente
+
+
+def dcf_per_share_value(fcf_per_share: float, net_cash_ps: float, g1_pct: float, r_pct: float) -> Optional[float]:
+    """DCF de 10 años por acción: años 1-5 a g1, años 6-10 a g2 (60% de g1, máx 7%) y valor terminal <= 2.5%.
+
+    Admite crecimientos negativos: una empresa que encoge sigue encogiendo en la fase 2 y su perpetuidad es 0%.
+    """
+    r = r_pct / 100.0
+    g1 = g1_pct / 100.0
+    g2 = min(max(g1 * 0.6, -0.04), 0.07)
+    g_term = min(max(g1 * 0.3, 0.0), 0.025)
+    if r <= g_term + 0.005 or fcf_per_share <= 0:
+        return None
+    pv = 0.0
+    cf = fcf_per_share
+    for y in range(1, 11):
+        cf *= (1.0 + (g1 if y <= 5 else g2))
+        pv += cf / ((1.0 + r) ** y)
+    tv = (cf * (1.0 + g_term)) / (r - g_term)
+    pv_tv = tv / ((1.0 + r) ** 10)
+    return max(0.0, pv + pv_tv + net_cash_ps)
+
+
+def compute_implied_growth_pct(
+    price: Optional[float],
+    fcf_per_share: float,
+    net_cash_ps: float,
+    discount_pct: float = 10.0,
+    lo: float = -20.0,
+    hi: float = 40.0,
+) -> Optional[float]:
+    """DCF INVERSO: crecimiento anual (años 1-5) que el precio actual ya descuenta con la misma estructura del DCF.
+
+    Devuelve None si no hay precio/FCF válido. Si ni con -20% sale tan barato, devuelve lo; si ni con +40% llega, hi.
+    """
+    if price is None or price <= 0 or fcf_per_share is None or fcf_per_share <= 0:
+        return None
+
+    def val(g: float) -> float:
+        v = dcf_per_share_value(fcf_per_share, net_cash_ps, g, discount_pct)
+        return v if v is not None else float("inf")
+
+    if val(lo) >= price:
+        return lo
+    if val(hi) <= price:
+        return hi
+    a, b = lo, hi
+    for _ in range(60):
+        mid = (a + b) / 2.0
+        if val(mid) < price:
+            a = mid
+        else:
+            b = mid
+    return round((a + b) / 2.0, 1)
+
+
+def select_dcf_growth(
+    hist_growth_pct: Optional[float],
+    revenue_anchor_pct: Optional[float],
+) -> Tuple[float, str]:
+    """Elige el crecimiento de los años 1-5 anclado a VENTAS (no al beneficio trimestral de Yahoo).
+
+    g1 = min(CAGR histórico de beneficio/FCF, crecimiento de ventas + 2 pp), limitado a [-6%, 12%].
+    """
+    candidates: List[float] = []
+    parts: List[str] = []
+    if revenue_anchor_pct is not None:
+        candidates.append(revenue_anchor_pct + DCF_REVENUE_SPREAD_PP)
+        parts.append(f"ventas {revenue_anchor_pct:+.1f}% + {DCF_REVENUE_SPREAD_PP:g} pp")
+    if hist_growth_pct is not None:
+        candidates.append(hist_growth_pct)
+        parts.append(f"histórico {hist_growth_pct:+.1f}%")
+    if not candidates:
+        return DCF_DEFAULT_GROWTH_PCT, "sin datos de crecimiento (supuesto prudente 3%)"
+    g = min(max(min(candidates), DCF_MIN_GROWTH_PCT), DCF_MAX_GROWTH_PCT)
+    return g, "mín(" + ", ".join(parts) + f") · techo {DCF_MAX_GROWTH_PCT:g}%"
+
+
 def compute_conservative_dcf(
     fcf_total: Optional[float],
     shares: Optional[float],
     net_cash: Optional[float],
     hist_growth_pct: Optional[float],
-    analyst_growth_pct: Optional[float],
+    revenue_anchor_pct: Optional[float],
     discount_pct: float = 10.0,
     margin_safety_pct: float = 25.0,
+    price: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     if fcf_total is None or fcf_total <= 0 or shares is None or shares <= 0:
         return None
@@ -505,40 +606,29 @@ def compute_conservative_dcf(
     fcf_per_share = fcf_total / shares
     net_cash_ps = (net_cash / shares) if net_cash is not None else 0.0
 
-    growth_inputs = [g for g in (hist_growth_pct, analyst_growth_pct) if g is not None]
-    if growth_inputs:
-        raw_g = min(growth_inputs) if len(growth_inputs) > 1 else growth_inputs[0]
-        g1_base = min(max(raw_g, 2.0), 13.0)
-    else:
-        g1_base = 5.0
+    g1_base, growth_source = select_dcf_growth(hist_growth_pct, revenue_anchor_pct)
 
     def single_dcf(g1_pct: float, r_pct: float) -> Optional[float]:
-        r = r_pct / 100.0
-        g1 = g1_pct / 100.0
-        g2 = min(max(g1 * 0.6, 0.0), 0.07)
-        g_term = min(max(g1 * 0.3, 0.0), 0.025)
-        if r <= g_term + 0.005:
-            return None
-        pv = 0.0
-        cf = fcf_per_share
-        for y in range(1, 11):
-            cf *= (1.0 + (g1 if y <= 5 else g2))
-            pv += cf / ((1.0 + r) ** y)
-        tv = (cf * (1.0 + g_term)) / (r - g_term)
-        pv_tv = tv / ((1.0 + r) ** 10)
-        return max(0.0, pv + pv_tv + net_cash_ps)
+        return dcf_per_share_value(fcf_per_share, net_cash_ps, g1_pct, r_pct)
 
+    bear_g = min(g1_base * 0.65 - 1.5, g1_base - 2.5)
+    bull_g = min(DCF_MAX_GROWTH_PCT + 3.0, max(g1_base * 1.15, g1_base) + 1.5)
     intrinsic_base = single_dcf(g1_base, discount_pct)
-    intrinsic_bear = single_dcf(max(0.0, g1_base * 0.65 - 1.5), discount_pct + 1.5)
-    intrinsic_bull = single_dcf(min(18.0, g1_base * 1.15 + 1.5), max(7.5, discount_pct - 0.5))
+    intrinsic_bear = single_dcf(max(DCF_MIN_GROWTH_PCT - 2.0, bear_g), discount_pct + 1.5)
+    intrinsic_bull = single_dcf(bull_g, max(7.5, discount_pct - 0.5))
     if intrinsic_base is None or intrinsic_base <= 0:
         return None
+
+    implied_g = compute_implied_growth_pct(price, fcf_per_share, net_cash_ps, discount_pct)
 
     target_base = intrinsic_base * (1.0 - margin_safety_pct / 100.0)
     return {
         "fcf_per_share": round(fcf_per_share, 2),
         "net_cash_per_share": round(net_cash_ps, 2),
         "assumed_growth_pct": round(g1_base, 1),
+        "growth_source": growth_source,
+        "revenue_anchor_pct": round(revenue_anchor_pct, 1) if revenue_anchor_pct is not None else None,
+        "implied_growth_pct": implied_g,
         "intrinsic_bear": round(intrinsic_bear, 2) if intrinsic_bear is not None else None,
         "intrinsic_base": round(intrinsic_base, 2),
         "intrinsic_bull": round(intrinsic_bull, 2) if intrinsic_bull is not None else None,
@@ -750,7 +840,6 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
 
     opm = safe_float(info.get("operatingMargins"))
     rev_g = safe_float(info.get("revenueGrowth"))
-    earn_g = safe_float(info.get("earningsGrowth"))
 
     div_y = safe_float(info.get("trailingAnnualDividendYield"))
     if div_y is not None:
@@ -786,22 +875,31 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
 
     p_fcf = (mkt_cap / fcf_latest_conv) if (mkt_cap and fcf_latest_conv and fcf_latest_conv > 0) else None
 
+    # Crecimiento histórico de beneficio/FCF (anual). Ya NO se usa info["earningsGrowth"] (trimestral YoY, muy ruidoso).
     hist_g = stm["eps_cagr_pct"] if stm["eps_cagr_pct"] is not None else stm["fcf_cagr_pct"]
-    analyst_g = (earn_g * 100.0) if earn_g is not None else ((rev_g * 100.0) if rev_g is not None else None)
+    # Ancla de ventas provisional: CAGR anual de ingresos; se sustituye por la previsión futura si existe (más abajo)
+    rev_anchor = stm["rev_cagr_pct"] if stm["rev_cagr_pct"] is not None else ((rev_g * 100.0) if rev_g is not None else None)
 
-    if profile == "financial":
-        dcf = None
-        data_warnings.append("Sector financiero/REIT: DCF estándar por FCF desactivado (valorar por P/B, ROE o AFFO)")
-    else:
-        dcf = compute_conservative_dcf(
+    def build_dcf(anchor_pct: Optional[float]) -> Optional[Dict[str, Any]]:
+        if profile == "financial":
+            return None
+        return compute_conservative_dcf(
             fcf_total=fcf_norm_conv,
             shares=shares,
             net_cash=net_cash_conv,
             hist_growth_pct=hist_g,
-            analyst_growth_pct=analyst_g,
+            revenue_anchor_pct=anchor_pct,
             discount_pct=10.0,
             margin_safety_pct=MARGIN_OF_SAFETY_PCT,
+            price=price,
         )
+
+    if profile == "financial":
+        data_warnings.append("Sector financiero/REIT: DCF estándar por FCF desactivado (valorar por P/B, ROE o AFFO)")
+    dcf = build_dcf(rev_anchor)
+
+    raw_sma50 = safe_float(info.get("fiftyDayAverage"))
+    sma50 = (raw_sma50 / price_div) if raw_sma50 else None
 
     record: Dict[str, Any] = {
         "ticker": ticker,
@@ -826,6 +924,7 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
         "revenue_growth_pct": round(rev_g * 100.0, 1) if rev_g is not None else None,
         "eps_cagr_pct": round(stm["eps_cagr_pct"], 1) if stm["eps_cagr_pct"] is not None else None,
         "fcf_cagr_pct": round(stm["fcf_cagr_pct"], 1) if stm["fcf_cagr_pct"] is not None else None,
+        "rev_cagr_pct": round(stm["rev_cagr_pct"], 1) if stm["rev_cagr_pct"] is not None else None,
         "fcf_years_pos": stm["fcf_years_pos"],
         "fcf_years_total": stm["fcf_years_total"],
         "fcf_latest": fcf_latest_conv,
@@ -850,6 +949,44 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
     q = score_company(record)
     record.update(q)
 
+    record.pop("fcf_latest", None)
+    record["sma50"] = round(sma50, 2) if sma50 else None
+    record["trend_status"] = classify_trend_status(price, sma50)
+    apply_valuation_and_status(record, dcf)
+    record["ai_check"] = None
+    record["ai_verdict"] = None
+    record["trap_risk_score"] = None
+    record["oro_puro"] = False
+    record.update(compute_oracle_checks(t, info, record))
+
+    # Re-anclar el DCF a la PREVISIÓN real de ventas (0y/+1y) cuando el oráculo la ha obtenido
+    fwd_rev = record.get("forward_rev_growth_pct")
+    if dcf is not None and fwd_rev is not None:
+        dcf_fwd = build_dcf(fwd_rev)
+        if dcf_fwd is not None:
+            record["dcf"] = dcf_fwd
+            apply_valuation_and_status(record, dcf_fwd)
+
+    record["quality_valuation"] = classify_quality_valuation_quadrant(record)
+    return record
+
+
+def classify_trend_status(price: Optional[float], sma50: Optional[float]) -> str:
+    """Etiqueta de timing (NO veta la señal): precio sobre o bajo la media de 50 sesiones."""
+    if price is None or sma50 is None or sma50 <= 0:
+        return "SIN_DATOS"
+    return "SOBRE_SMA50" if price >= sma50 else "BAJO_SMA50"
+
+
+def apply_valuation_and_status(record: Dict[str, Any], dcf: Optional[Dict[str, Any]]) -> None:
+    """Calcula descuento vs DCF, zonas de compra y estado (OPORTUNIDAD / VIGILAR / CALIDAD_CARA / DESCARTADA)."""
+    price = record["price"]
+    drawdown_52w = record.get("drawdown_52w_pct")
+    p_fcf = record.get("p_fcf")
+    profile = record.get("sector_profile")
+    extreme_msg = "Descuento DCF extremo (>75%): verificar FCF y cuentas oficiales antes de actuar"
+    record["data_warnings"] = [w for w in (record.get("data_warnings") or []) if w != extreme_msg]
+
     discount_pct = None
     upside_base = None
     in_dcf_zone = False
@@ -860,12 +997,12 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
         in_dcf_zone = price <= dcf["target_price"]
         below_bear = bool(dcf["intrinsic_bear"] and price <= dcf["intrinsic_bear"])
         if discount_pct > 75.0 or upside_base > 250.0:
-            record["data_warnings"].append("Descuento DCF extremo (>75%): verificar FCF y cuentas oficiales antes de actuar")
+            record["data_warnings"].append(extreme_msg)
 
     deep_panic_cheap = (
         drawdown_52w is not None
         and drawdown_52w <= -MIN_DRAWDOWN_ALERT
-        and ((p_fcf is not None and p_fcf <= 20) or (record["forward_pe"] is not None and record["forward_pe"] <= 18))
+        and ((p_fcf is not None and p_fcf <= 20) or (record.get("forward_pe") is not None and record["forward_pe"] <= 18))
         and (dcf is None or price <= dcf["intrinsic_base"] * 1.05)
     )
 
@@ -881,19 +1018,12 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
     else:
         status = "DESCARTADA"
 
-    record.pop("fcf_latest", None)
+    record["dcf"] = dcf
     record["discount_vs_base_pct"] = discount_pct
     record["upside_base_pct"] = upside_base
     record["in_dcf_zone"] = in_dcf_zone
     record["below_bear"] = below_bear
     record["status"] = status
-    record["ai_check"] = None
-    record["ai_verdict"] = None
-    record["trap_risk_score"] = None
-    record["oro_puro"] = False
-    record.update(compute_oracle_checks(t, info, record))
-    record["quality_valuation"] = classify_quality_valuation_quadrant(record)
-    return record
 def check_insider_buying(ticker: str) -> Tuple[Optional[int], str]:
     """Cuenta compras reales de directivos en 90d distinguiendo 0 real vs ERROR de Yahoo."""
     try:
@@ -1565,15 +1695,12 @@ def compute_conviction_score(rec: Dict[str, Any]) -> float:
     elif rec.get("data_warnings"):
         score -= 4.0
 
-    verdict = rec.get("ai_verdict") or extract_ai_verdict(rec.get("ai_check"))
-    if verdict == "TEMPORAL":
-        score += 8.0
-    elif verdict == "EVIDENCIA_INSUFICIENTE":
-        score -= 6.0
-    elif verdict == "DUDOSO":
+    # Revisiones de analistas (cuantitativo y reproducible). El veredicto IA ya NO suma ni resta: es solo asesor.
+    eps_rev = rec.get("eps_rev_status")
+    if eps_rev == "CUT":
         score -= 10.0
-    elif verdict == "PERMANENTE":
-        score -= 35.0
+    elif eps_rev == "UP":
+        score += 4.0
 
     return round(score, 1)
 
@@ -1594,7 +1721,8 @@ def classify_opportunity_tier(rec: Dict[str, Any]) -> Optional[str]:
     in_dcf = bool(rec.get("in_dcf_zone"))
     below_bear = bool(rec.get("below_bear"))
     severe_warn = has_severe_warning(rec)
-    verdict = rec.get("ai_verdict")
+    # El veredicto IA no interviene en el tier (asesor). Los recortes de analistas sí: vetan ENTRADA_YA y GANGA.
+    eps_cut = rec.get("eps_rev_status") == "CUT"
 
     fcf_perfect = f_pos is not None and f_tot is not None and f_tot >= 3 and f_pos == f_tot
     debt_fortress = nde is not None and nde <= 1.2
@@ -1612,7 +1740,7 @@ def classify_opportunity_tier(rec: Dict[str, Any]) -> Optional[str]:
         and dd <= -25.0
         and ultra_cheap
         and not severe_warn
-        and verdict == "TEMPORAL"
+        and not eps_cut
     ):
         return "ENTRADA_YA"
 
@@ -1623,7 +1751,7 @@ def classify_opportunity_tier(rec: Dict[str, Any]) -> Optional[str]:
         and dd <= -20.0
         and multiple_sane
         and not severe_warn
-        and verdict not in ("DUDOSO", "PERMANENTE")
+        and not eps_cut
     ):
         return "GANGA"
 
@@ -1631,7 +1759,6 @@ def classify_opportunity_tier(rec: Dict[str, Any]) -> Optional[str]:
         q >= 85
         and (in_dcf or (disc >= 20.0 and dd <= -18.0))
         and not severe_warn
-        and verdict != "PERMANENTE"
     ):
         return "MUY_BUENA"
 
@@ -1661,6 +1788,11 @@ def format_detailed_opp(r: Dict[str, Any], header_line: str) -> str:
         block.append(
             f"• DCF Base{oe_note}: <b>{fmt_eur(dcf.get('intrinsic_base'), cur)}</b> | Compra (-{int(MARGIN_OF_SAFETY_PCT)}%): <b>{fmt_eur(dcf.get('target_price'), cur)}</b>{disc}"
         )
+        if dcf.get("implied_growth_pct") is not None:
+            block.append(
+                f"• 🔄 <b>DCF inverso:</b> el precio descuenta <b>{dcf['implied_growth_pct']:+.1f}%/año</b> (años 1-5) "
+                f"vs <b>{dcf.get('assumed_growth_pct')}%</b> supuesto (anclado a ventas)"
+            )
     plan = compute_trade_plan_eur(r)
     if plan:
         t1_lbl = "Hoy" if plan["in_buy_zone"] else "Al tocar obj."
@@ -1678,10 +1810,16 @@ def format_detailed_opp(r: Dict[str, Any], header_line: str) -> str:
                 f"T2 <b>{plan['m2']:.0f} €</b> a {plan['p2']:.2f} € | "
                 f"T3 <b>{plan['m3']:.0f} €</b> a {plan['p3']:.2f} €"
             )
+        if plan.get("stop_loss_mode") == "THESIS":
+            sl_txt = "🏛️ <b>Salida por tesis</b> (sin stop mecánico: vender si se rompe el negocio, no por precio)"
+        else:
+            sl_txt = (
+                f"🛑 <b>Stop Loss:</b> <b>{plan['stop_loss']:.2f} €</b> "
+                f"({plan['stop_loss_pct']:.0f}% · {esc_html(plan.get('sl_reason', 'Auto'))})"
+            )
         block.append(
             f"• 🎯 <b>Salida (TP):</b> 50% en <b>{plan['exit1']:.2f} €</b> (+{plan['exit1_pct']:.0f}%) | "
-            f"Total en <b>{plan['exit2']:.2f} €</b> (+{plan['exit2_pct']:.0f}%) | "
-            f"🛑 <b>Stop Loss:</b> <b>{plan['stop_loss']:.2f} €</b> ({plan['stop_loss_pct']:.0f}% · {esc_html(plan.get('sl_reason', 'Auto'))})"
+            f"Total en <b>{plan['exit2']:.2f} €</b> (+{plan['exit2_pct']:.0f}%) | {sl_txt}"
         )
     if r.get("earnings_days") is not None and r["earnings_days"] <= 10:
         block.append(f"• 📅 <b>OJO RESULTADOS:</b> presenta en <b>{r['earnings_days']} días</b> ({r['earnings_date']}) — prudencia antes de entrar fuerte.")
@@ -1702,20 +1840,31 @@ def format_detailed_opp(r: Dict[str, Any], header_line: str) -> str:
             else "Adaptado N/D"
         )
         block.append(f"• 🛡️ Oráculo: Piotroski {adp_txt}{cls_txt}{cov_txt}")
+    trend_st = r.get("trend_status")
+    if trend_st == "BAJO_SMA50":
+        block.append("• 📉 <b>Timing:</b> cotiza BAJO su media de 50 sesiones (sigue cayendo: escalonar los tramos sin prisa)")
+    elif trend_st == "SOBRE_SMA50":
+        block.append("• 📈 <b>Timing:</b> cotiza SOBRE su media de 50 sesiones (caída frenada)")
+    eps_rev = r.get("eps_rev_status")
+    if eps_rev in ("CUT", "UP", "STABLE"):
+        r90 = r.get("eps_rev_90d_pct")
+        r90_txt = f" ({r90:+.1f}% en 90d)" if r90 is not None else ""
+        rev_lbl = {"CUT": "🔻 RECORTANDO", "UP": "🔺 subiendo", "STABLE": "➖ estables"}[eps_rev]
+        block.append(f"• 🧮 <b>Analistas (BPA previsto):</b> {rev_lbl}{r90_txt}")
     if r.get("quality_valuation") and r["quality_valuation"].get("quadrant_label"):
         block.append(f"• 🧭 Cuadrante: <b>{esc_html(r['quality_valuation']['quadrant_label'])}</b>")
     if r.get("sec_note") and r.get("sec_status") not in (None, "NO_US"):
         sec_ic = "✅" if r.get("sec_verified") is True else "🚨" if r.get("sec_verified") is False else "ℹ️"
         block.append(f"• {sec_ic} <i>SEC EDGAR:</i> {esc_html(r['sec_note'])}")
     if r.get("oro_puro"):
-        block.append("• 👑 <b>SEÑAL ORO PURO (1-2/AÑO):</b> doble verificación superada + riesgo trampa bajo.")
+        block.append("• 👑 <b>SEÑAL ORO PURO (1-2/AÑO):</b> SEC + Piotroski + previsiones + analistas sin recortes, todo verificado.")
     if r.get("oracle_flags"):
         block.append(f"• 🚩 <i>Anti-Trampas:</i> {esc_html(' | '.join(r['oracle_flags']))}")
     if r.get("data_warnings"):
         block.append(f"• ⚠️ <i>Aviso:</i> {esc_html(' | '.join(r['data_warnings']))}")
     if r.get("ai_check"):
         v_tag = f" ({r['ai_verdict']})" if r.get("ai_verdict") else ""
-        block.append(f"• 🤖 <i>IA + Noticias{v_tag}:</i>\n{esc_html(r['ai_check'])}")
+        block.append(f"• 🤖 <i>Asesor IA + Noticias{v_tag} (orientativo, no decide la señal):</i>\n{esc_html(r['ai_check'])}")
     return "\n".join(block)
 
 
@@ -1723,7 +1872,7 @@ def build_urgent_telegram_alert(entradas_ya: List[Dict[str, Any]], gap_pts: Opti
     now_str = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     lines = [
         "🚨🔥🚨 <b>ALERTA MÁXIMA: ENTRAR YA</b> 🚨🔥🚨",
-        f"<i>{now_str} · Oportunidad extrema detectada por Radar Cocodrilo v11.4</i>",
+        f"<i>{now_str} · Oportunidad extrema detectada por Radar Cocodrilo v11.5</i>",
     ]
     if gap_pts is not None and gap_pts >= 12:
         lines.append(f"⚡ <b>MUY DESPLAZADA DEL RESTO:</b> saca <b>+{gap_pts:.0f} pts</b> de ventaja al siguiente valor.")
@@ -1750,7 +1899,7 @@ def build_telegram_report(
 
     if UNIVERSE_MODE == "custom":
         lines = [
-            f"🔎 <b>ANÁLISIS EXPRÉS COCODRILO v11.4 — {date_str}</b>",
+            f"🔎 <b>ANÁLISIS EXPRÉS COCODRILO v11.5 — {date_str}</b>",
             f"<i>Empresas analizadas: {len(results)}/{total_scanned}</i>",
         ]
         for r in results[:10]:
@@ -1777,7 +1926,7 @@ def build_telegram_report(
     ya_txt = f"🚨 {len(entradas_ya)} ENTRAR YA · " if entradas_ya else ""
     tier_summary = f"{ya_txt}🏆 {len(gangas)} Ganga · 🥇 {len(muy_buenas)} Muy buenas · 🥈 {len(buenas)} Buenas · 🟡 {len(watch)} Vigilar"
     lines = [
-        f"🐊 <b>RADAR COCODRILO PRO v11.4 — {date_str}</b>",
+        f"🐊 <b>RADAR COCODRILO PRO v11.5 — {date_str}</b>",
         f"<i>{esc_html(UNIVERSE_MODE.upper())} · {len(results)} analizadas (de {total_scanned}) · {tier_summary}</i>",
     ]
     if market_ctx and (market_ctx.get("vix") is not None or market_ctx.get("us10y_pct") is not None):
@@ -1816,7 +1965,10 @@ def build_telegram_report(
             fpe = f"{r['forward_pe']}x" if r["forward_pe"] is not None else "—"
             obj = fmt_eur(r['dcf']['target_price'], r['currency']) if r.get("dcf") else "—"
             plan_b = compute_trade_plan_eur(r)
-            sl_tp = f" | TP {plan_b['exit1']:.2f} € · SL {plan_b['stop_loss']:.2f} €" if plan_b else ""
+            if plan_b and plan_b.get("stop_loss_mode") == "THESIS":
+                sl_tp = f" | TP {plan_b['exit1']:.2f} € · Solo Tesis"
+            else:
+                sl_tp = f" | TP {plan_b['exit1']:.2f} € · SL {plan_b['stop_loss']:.2f} €" if plan_b else ""
             ai_tag = ""
             if r.get("ai_verdict") == "PERMANENTE":
                 ai_tag = " · ⚠️ IA: POSIBLE TRAMPA"
@@ -2527,6 +2679,12 @@ def update_alert_history(results: List[Dict[str, Any]], now_dt: Optional[datetim
                     "net_debt_ebitda": r.get("net_debt_ebitda"),
                     "fcf_latest_date": r.get("fcf_latest_date"),
                     "quadrant": (r.get("quality_valuation") or {}).get("quadrant_code"),
+                    "scanner_version": SCANNER_VERSION,
+                    "dcf_assumed_growth_pct": (r.get("dcf") or {}).get("assumed_growth_pct"),
+                    "dcf_implied_growth_pct": (r.get("dcf") or {}).get("implied_growth_pct"),
+                    "discount_vs_base_pct": r.get("discount_vs_base_pct"),
+                    "eps_rev_status": r.get("eps_rev_status"),
+                    "trend_status": r.get("trend_status"),
                 },
                 "return_methodology": "price_plus_cash_dividends_split_adjusted",
                 "milestones_pct": {"d30": None, "d90": None, "d180": None, "d365": None},
@@ -2685,7 +2843,7 @@ def main() -> None:
     t0 = time.time()
 
     if MERGE_DIR:
-        print(f"🧩 Cocodrilo Pro v11.4 — Fusionando bloques de {MERGE_DIR} (modo {UNIVERSE_MODE})")
+        print(f"🧩 Cocodrilo Pro v11.5 — Fusionando bloques de {MERGE_DIR} (modo {UNIVERSE_MODE})")
         results, total_scanned, failed, shard_elapsed = load_merged_shards(Path(MERGE_DIR))
         elapsed_total = max(shard_elapsed, round(time.time() - t0))
     else:
@@ -2699,7 +2857,7 @@ def main() -> None:
         if SHARD_TOTAL > 1:
             tickers = [sym for idx, sym in enumerate(all_tickers) if idx % SHARD_TOTAL == SHARD_INDEX]
             print(
-                f"🐊 Cocodrilo Pro v11.4 | Modo: {UNIVERSE_MODE} | Shard {SHARD_INDEX + 1}/{SHARD_TOTAL} "
+                f"🐊 Cocodrilo Pro v11.5 | Modo: {UNIVERSE_MODE} | Shard {SHARD_INDEX + 1}/{SHARD_TOTAL} "
                 f"| Empresas: {len(tickers)} (total universo: {len(all_tickers)})"
             )
             results, failed = run_scan_batch(tickers)
@@ -2722,7 +2880,7 @@ def main() -> None:
                 raise RuntimeError(f"Shard {SHARD_INDEX} devolvió 0 empresas válidas.")
             return
 
-        print(f"🐊 Escáner Cocodrilo Pro v11.4 | Modo: {UNIVERSE_MODE} | Empresas: {len(all_tickers)} | Hilos: {MAX_WORKERS}")
+        print(f"🐊 Escáner Cocodrilo Pro v11.5 | Modo: {UNIVERSE_MODE} | Empresas: {len(all_tickers)} | Hilos: {MAX_WORKERS}")
         total_scanned = len(all_tickers)
         results, failed = run_scan_batch(all_tickers)
         elapsed_total = round(time.time() - t0)
@@ -2795,7 +2953,13 @@ def main() -> None:
         r["conviction_score"] = compute_conviction_score(r)
         tier = classify_opportunity_tier(r)
         sec_fail_us = (r.get("region") == "EE. UU." and r.get("sec_verified") is not True)
-        if tier == "ENTRADA_YA" and (r.get("sec_verified") is False or sec_fail_us or r.get("is_cyclical_risk") or r.get("forward_ok") is not True):
+        if tier == "ENTRADA_YA" and (
+            r.get("sec_verified") is False
+            or sec_fail_us
+            or r.get("is_cyclical_risk")
+            or r.get("forward_ok") is not True
+            or r.get("eps_rev_status") == "CUT"
+        ):
             tier = "MUY_BUENA"
         r["opportunity_tier"] = tier
         r["oro_puro"] = is_oro_puro(r)

@@ -88,6 +88,7 @@ def _base_oro_record() -> dict:
         "net_debt_ebitda": 0.5,
         "ai_verdict": "TEMPORAL",
         "trap_risk_score": 3,
+        "eps_rev_status": "STABLE",
     }
 
 
@@ -414,10 +415,15 @@ class TestOracleV103(unittest.TestCase):
         self.assertFalse(o10.is_oro_puro(dict(good, sec_status="PERIOD_MISMATCH")))
         self.assertFalse(o10.is_oro_puro(dict(good, forward_ok=None)))
         self.assertFalse(o10.is_oro_puro(dict(good, forward_ok=False)))
-        self.assertFalse(o10.is_oro_puro(dict(good, trap_risk_score=None)))
-        self.assertFalse(o10.is_oro_puro(dict(good, trap_risk_score=3.5)))
         self.assertFalse(o10.is_oro_puro(dict(good, piotroski_score=6, piotroski_max=6)))
-        self.assertFalse(o10.is_oro_puro(dict(good, ai_verdict="EVIDENCIA_INSUFICIENTE")))
+        # v10.6: revisiones de analistas obligatorias y sin recortes (tolerancia cero a ausencias)
+        self.assertFalse(o10.is_oro_puro(dict(good, eps_rev_status="CUT")))
+        self.assertFalse(o10.is_oro_puro(dict(good, eps_rev_status="MISSING")))
+        self.assertFalse(o10.is_oro_puro(dict(good, eps_rev_status=None)))
+        self.assertTrue(o10.is_oro_puro(dict(good, eps_rev_status="UP")))
+        # v10.6: la IA es asesora -> ni el veredicto ni la nota de riesgo bloquean ORO PURO
+        self.assertTrue(o10.is_oro_puro(dict(good, ai_verdict=None, trap_risk_score=None)))
+        self.assertTrue(o10.is_oro_puro(dict(good, ai_verdict="EVIDENCIA_INSUFICIENTE")))
 
     # --- 6) PRUEBA DE INTEGRACIÓN COMPLETA (ESCANEO -> ORÁCULO -> JSON PUBLICADO) ---
     def test_end_to_end_scan_to_published_json(self):
@@ -485,6 +491,13 @@ class TestOracleV103(unittest.TestCase):
                     "2023-12-31": [4.7e9, -0.5e9, 4.2e9, 0.1e9],
                 }, index=["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow", "Stock Based Compensation"])
                 self.revenue_estimate = _make_rev_estimate(growth_0y=0.09, growth_1y=0.10)
+                self.eps_trend = pd.DataFrame(
+                    {"current": [4.1, 4.6], "30daysAgo": [4.1, 4.6], "90daysAgo": [4.08, 4.58]},
+                    index=["0y", "+1y"],
+                )
+                self.eps_revisions = pd.DataFrame(
+                    {"upLast30days": [2, 1], "downLast30days": [0, 0]}, index=["0y", "+1y"]
+                )
                 self.insider_transactions = pd.DataFrame()
                 self.news = [{"title": "Acme posts strong cloud growth despite macro pullback", "publisher": "Reuters"}]
 
@@ -537,13 +550,13 @@ class TestOracleV103(unittest.TestCase):
             self.assertTrue(hist_path.exists())
 
             published = json.loads(latest_path.read_text(encoding="utf-8"))
-            self.assertEqual(published["scanner_version"], "v11.4-oraculo")
+            self.assertEqual(published["scanner_version"], "v11.5-oraculo")
             self.assertIn("fx_rates_eur", published)
             self.assertEqual(len(published["companies"]), 1)
 
             c = published["companies"][0]
             self.assertEqual(c["ticker"], "ACME")
-            self.assertEqual(c["oracle_version"], "v10.5-oraculo")
+            self.assertEqual(c["oracle_version"], "v10.6-oraculo")
             self.assertEqual(c["fcf_latest_date"], "2025-12-31")
             self.assertIs(c["forward_ok"], True)
             self.assertEqual(c["forward_rev_growth_pct"], 9.0)
@@ -936,7 +949,11 @@ class TestOracleV103(unittest.TestCase):
             self.assertIn("90.00 €", msg_no_pot)
             self.assertIn("Plan entrada (35% / 35% / 30%", msg_no_pot)
             self.assertIn("Salida (TP)", msg_no_pot)
-            self.assertIn("Stop Loss", msg_no_pot)
+            # v11.5: por defecto "Solo Tesis" (sin stop mecánico); en modo táctico vuelve a mostrar Stop Loss
+            self.assertIn("Salida por tesis", msg_no_pot)
+            self.assertNotIn("Stop Loss", msg_no_pot)
+            with patch.object(bs, "DEFAULT_STOP_LOSS_MODE", "AUTO"):
+                self.assertIn("Stop Loss", bs.format_detailed_opp(sample_rec, "🚨 ENTRAR YA"))
             self.assertNotIn("100.0 USD", msg_no_pot)
             self.assertNotIn("240 €", msg_no_pot)
 
@@ -1777,6 +1794,144 @@ class TestOracleV103(unittest.TestCase):
             self.assertEqual(dg["benchmarks"]["msci_world_pct"], 5.0)
             self.assertEqual(dg["benchmarks"]["msci_world_eur_pct"], 5.0)
             self.assertEqual(dg["benchmarks"]["methodology"], "price_plus_cash_dividends_eur_homogenized")
+
+
+def _import_scanner():
+    try:
+        import yfinance  # noqa: F401
+    except ImportError:
+        stub_yf = types.ModuleType("yfinance")
+        stub_yf.Ticker = object
+        sys.modules["yfinance"] = stub_yf
+    try:
+        import universe  # noqa: F401
+    except ImportError:
+        stub_u = types.ModuleType("universe")
+        stub_u.detect_region = lambda t: "EE. UU."
+        stub_u.get_universe = lambda *a, **k: []
+        stub_u.parse_custom_tickers = lambda s: []
+        sys.modules["universe"] = stub_u
+    import buffett_scanner as bs
+    return bs
+
+
+class TestV115Fixes(unittest.TestCase):
+    """v11.5: DCF anclado a ventas + DCF inverso, ROIC con caja excedente, revisiones de analistas, IA asesora."""
+
+    # --- DCF anclado a ventas, sin suelo regalado, techo 12% ---
+    def test_dcf_growth_anchored_to_revenue(self):
+        bs = _import_scanner()
+        # Caso DECK: beneficio +25%/año pero ventas +4.2% -> crecimiento supuesto = 6.2% (ventas + 2 pp), no 13%
+        g, src = bs.select_dcf_growth(25.6, 4.2)
+        self.assertAlmostEqual(g, 6.2, places=6)
+        self.assertIn("ventas", src)
+        # Techo global 12%
+        self.assertEqual(bs.select_dcf_growth(30.0, 25.0)[0], 12.0)
+        # Empresa que encoge: se proyecta encogiendo (antes suelo +2%)
+        self.assertLess(bs.select_dcf_growth(-3.0, -4.0)[0], 0.0)
+        self.assertEqual(bs.select_dcf_growth(-30.0, -30.0)[0], -6.0)
+        # Sin datos -> 3% prudente
+        self.assertEqual(bs.select_dcf_growth(None, None)[0], 3.0)
+
+    def test_dcf_uses_revenue_anchor_and_lowers_value(self):
+        bs = _import_scanner()
+        old_like = bs.compute_conservative_dcf(1e9, 1e8, 0.0, 25.0, 11.0, price=100.0)   # ancla 13% -> techo 12%
+        honest = bs.compute_conservative_dcf(1e9, 1e8, 0.0, 25.0, 4.0, price=100.0)      # ancla 6%
+        self.assertEqual(old_like["assumed_growth_pct"], 12.0)
+        self.assertEqual(honest["assumed_growth_pct"], 6.0)
+        self.assertLess(honest["intrinsic_base"], old_like["intrinsic_base"])
+        self.assertLess(honest["intrinsic_bear"], honest["intrinsic_base"])
+        self.assertGreater(honest["intrinsic_bull"], honest["intrinsic_base"])
+        shrinking = bs.compute_conservative_dcf(1e9, 1e8, 0.0, -5.0, -5.0, price=100.0)
+        self.assertLess(shrinking["assumed_growth_pct"], 0)
+        self.assertLess(shrinking["intrinsic_bear"], shrinking["intrinsic_base"])
+
+    def test_reverse_dcf_roundtrip(self):
+        bs = _import_scanner()
+        fcf_ps, cash_ps = 5.0, 2.0
+        for g in (-4.0, 0.0, 3.5, 9.0, 15.0):
+            price = bs.dcf_per_share_value(fcf_ps, cash_ps, g, 10.0)
+            implied = bs.compute_implied_growth_pct(price, fcf_ps, cash_ps, 10.0)
+            self.assertAlmostEqual(implied, g, delta=0.15)
+        self.assertIsNone(bs.compute_implied_growth_pct(None, fcf_ps, cash_ps))
+        self.assertIsNone(bs.compute_implied_growth_pct(100.0, -1.0, cash_ps))
+        dcf = bs.compute_conservative_dcf(5e8, 1e8, 2e8, 8.0, 6.0, price=60.0)
+        self.assertIsNotNone(dcf["implied_growth_pct"])
+
+    # --- ROIC: solo se resta la caja EXCEDENTE (Damodaran, 2% de ventas operativo) ---
+    def test_roic_excess_cash_not_inflated(self):
+        bs = _import_scanner()
+
+        class CashRich:
+            cols = ["2025-12-31", "2024-12-31", "2023-12-31"]
+            financials = pd.DataFrame(
+                {c: [1000.0, 200.0, 50.0, 250.0, 150.0, 100.0] for c in cols},
+                index=["Total Revenue", "EBIT", "Tax Provision", "Pretax Income", "Net Income", "Diluted Average Shares"],
+            )
+            balance_sheet = pd.DataFrame(
+                {c: [100.0, 400.0, 380.0] for c in cols},
+                index=["Total Debt", "Stockholders Equity", "Cash And Cash Equivalents"],
+            )
+            cashflow = pd.DataFrame({c: [160.0, -20.0] for c in cols}, index=["Operating Cash Flow", "Capital Expenditure"])
+
+        res = bs.compute_roic_and_statements(CashRich(), {})
+        # NOPAT = 200 * (1 - 0.2) = 160 ; IC = 100 + 400 - (380 - 20) = 140 -> 114%
+        # Con la fórmula antigua: IC = 100 + 400 - 380 = 120 -> 133%
+        self.assertAlmostEqual(res["roic_pct"], 160.0 / 140.0 * 100.0, places=3)
+        self.assertAlmostEqual(res["rev_cagr_pct"], 0.0, places=6)
+
+    # --- Revisiones de analistas ---
+    def test_eps_revisions_cut_up_missing(self):
+        def mk(cur0, d90_0, cur1, d90_1, up=0, down=0):
+            class T:
+                eps_trend = pd.DataFrame(
+                    {"current": [cur0, cur1], "7daysAgo": [cur0, cur1], "30daysAgo": [cur0, cur1],
+                     "60daysAgo": [d90_0, d90_1], "90daysAgo": [d90_0, d90_1]},
+                    index=["0y", "+1y"],
+                )
+                eps_revisions = pd.DataFrame(
+                    {"upLast7days": [0, 0], "upLast30days": [up, 0], "downLast30days": [down, 0], "downLast7Days": [0, 0]},
+                    index=["0y", "+1y"],
+                )
+            return T()
+
+        cut = o10.extract_eps_revisions(mk(4.5, 5.0, 5.0, 5.4, up=0, down=6))
+        self.assertEqual(cut["eps_rev_status"], "CUT")
+        self.assertLess(cut["eps_rev_90d_pct"], -3.0)
+        up = o10.extract_eps_revisions(mk(5.3, 5.0, 5.9, 5.6, up=5, down=0))
+        self.assertEqual(up["eps_rev_status"], "UP")
+        stable = o10.extract_eps_revisions(mk(5.0, 5.02, 5.5, 5.5))
+        self.assertEqual(stable["eps_rev_status"], "STABLE")
+
+        class Empty:
+            eps_trend = pd.DataFrame()
+            eps_revisions = None
+        self.assertEqual(o10.extract_eps_revisions(Empty())["eps_rev_status"], "MISSING")
+
+    # --- IA asesora: no suma puntos ni bloquea tiers; los recortes de analistas sí ---
+    def test_ai_is_advisory_and_eps_cut_blocks(self):
+        bs = _import_scanner()
+        rec = {
+            "status": "OPORTUNIDAD", "quality_score": 95, "discount_vs_base_pct": 50.0, "drawdown_52w_pct": -30.0,
+            "forward_pe": 12.0, "p_fcf": 12.0, "roic_pct": 25.0, "net_debt_ebitda": 0.3,
+            "fcf_years_pos": 4, "fcf_years_total": 4, "in_dcf_zone": True, "below_bear": True,
+            "data_warnings": [], "eps_rev_status": "STABLE",
+        }
+        base_score = bs.compute_conviction_score(rec)
+        for v in ("TEMPORAL", "DUDOSO", "PERMANENTE", "EVIDENCIA_INSUFICIENTE", None):
+            r = dict(rec, ai_verdict=v)
+            self.assertEqual(bs.compute_conviction_score(r), base_score)
+            self.assertEqual(bs.classify_opportunity_tier(r), "ENTRADA_YA")
+        cut = dict(rec, eps_rev_status="CUT")
+        self.assertLess(bs.compute_conviction_score(cut), base_score)
+        self.assertNotIn(bs.classify_opportunity_tier(cut), ("ENTRADA_YA", "GANGA"))
+
+    def test_trend_label_and_thesis_default(self):
+        bs = _import_scanner()
+        self.assertEqual(bs.classify_trend_status(90.0, 100.0), "BAJO_SMA50")
+        self.assertEqual(bs.classify_trend_status(110.0, 100.0), "SOBRE_SMA50")
+        self.assertEqual(bs.classify_trend_status(110.0, None), "SIN_DATOS")
+        self.assertEqual(bs.DEFAULT_STOP_LOSS_MODE, "THESIS")
 
 if __name__ == "__main__":
     unittest.main()

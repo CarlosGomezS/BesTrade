@@ -9,6 +9,10 @@ Características v10.5:
 4) Validación estricta de entero en riesgo_trampa (rechaza decimales y booleanos).
 5) SEC EDGAR en 3 niveles: MATCH (<=15%, obligatorio para ORO PURO), ACCEPTABLE (15-30%) y MISMATCH (>30%),
    con soporte 10-K/A, años de 53 semanas y exclusión de CapitalExpendituresIncurredButNotYetPaid.
+
+Cambios v10.6:
+6) Revisiones de analistas (eps_trend / eps_revisions): CUT bloquea ENTRADA_YA y ORO PURO.
+7) El Tribunal IA pasa a ser ASESOR: ya no es requisito de ORO PURO (señales 100% cuantitativas y reproducibles).
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-ORACLE_VERSION = "v10.5-oraculo"
+ORACLE_VERSION = "v10.6-oraculo"
 SEC_USER_AGENT = "RadarCocodriloPro/10.5 (contact: carlosgomezs.radar@gmail.com)"
 VALID_VERDICTS = ("TEMPORAL", "DUDOSO", "PERMANENTE", "EVIDENCIA_INSUFICIENTE")
 
@@ -134,6 +138,95 @@ def extract_forward_revenue_growth(t: Any, info: Dict[str, Any]) -> Tuple[Option
     return min(found_pcts), "OK"
 
 
+EPS_REVISION_CUT_PCT = -3.0   # BPA anual estimado recortado >= 3% en 90 días -> analistas recortando
+EPS_REVISION_UP_PCT = 1.0     # BPA anual estimado subido >= 1% en 90 días -> analistas subiendo
+
+
+def extract_eps_revisions(t: Any) -> Dict[str, Any]:
+    """Revisiones de analistas (yfinance eps_trend + eps_revisions) para el ejercicio actual (0y) y siguiente (+1y).
+
+    Estados:
+    - CUT: los analistas llevan 30-90 días recortando el BPA (filtro anti trampa de valor).
+    - UP: lo están subiendo.
+    - STABLE: sin cambios relevantes.
+    - MISSING / ERROR: sin datos (no se inventa nada).
+    """
+    out: Dict[str, Any] = {
+        "eps_rev_status": "MISSING",
+        "eps_rev_90d_pct": None,
+        "eps_rev_30d_pct": None,
+        "eps_rev_up_30d": None,
+        "eps_rev_down_30d": None,
+    }
+    try:
+        trend = getattr(t, "eps_trend", None)
+        revs = getattr(t, "eps_revisions", None)
+    except Exception:
+        out["eps_rev_status"] = "ERROR"
+        return out
+
+    chg90: List[float] = []
+    chg30: List[float] = []
+    if isinstance(trend, pd.DataFrame) and not trend.empty:
+        idx_map = {str(k).strip().lower(): k for k in trend.index}
+        cols = {str(c).strip().lower(): c for c in trend.columns}
+        c_now, c30, c90 = cols.get("current"), cols.get("30daysago"), cols.get("90daysago")
+        for period in ("0y", "+1y"):
+            rk = idx_map.get(period)
+            if rk is None or c_now is None:
+                continue
+            row = trend.loc[rk]
+            if isinstance(row, pd.DataFrame):
+                row = row.iloc[0]
+            now_v = _sf(row.get(c_now))
+            if now_v is None:
+                continue
+            for col, bucket in ((c90, chg90), (c30, chg30)):
+                old_v = _sf(row.get(col)) if col is not None else None
+                if old_v is not None and abs(old_v) > 1e-9:
+                    bucket.append((now_v / old_v - 1.0) * 100.0 * (1 if old_v > 0 else -1))
+
+    up30 = down30 = None
+    if isinstance(revs, pd.DataFrame) and not revs.empty:
+        idx_map = {str(k).strip().lower(): k for k in revs.index}
+        cols = {str(c).strip().lower(): c for c in revs.columns}
+        c_up, c_dn = cols.get("uplast30days"), cols.get("downlast30days")
+        for period in ("0y", "+1y"):
+            rk = idx_map.get(period)
+            if rk is None:
+                continue
+            row = revs.loc[rk]
+            if isinstance(row, pd.DataFrame):
+                row = row.iloc[0]
+            u = _sf(row.get(c_up)) if c_up is not None else None
+            d = _sf(row.get(c_dn)) if c_dn is not None else None
+            if u is not None:
+                up30 = (up30 or 0) + int(u)
+            if d is not None:
+                down30 = (down30 or 0) + int(d)
+
+    if not chg90 and not chg30 and up30 is None and down30 is None:
+        return out
+
+    worst90 = min(chg90) if chg90 else None
+    worst30 = min(chg30) if chg30 else None
+    out["eps_rev_90d_pct"] = round(worst90, 1) if worst90 is not None else None
+    out["eps_rev_30d_pct"] = round(worst30, 1) if worst30 is not None else None
+    out["eps_rev_up_30d"] = up30
+    out["eps_rev_down_30d"] = down30
+
+    net_down = (down30 or 0) > (up30 or 0)
+    if (worst90 is not None and worst90 <= EPS_REVISION_CUT_PCT) or (
+        net_down and worst30 is not None and worst30 < 0
+    ):
+        out["eps_rev_status"] = "CUT"
+    elif chg90 and min(chg90) >= EPS_REVISION_UP_PCT and not net_down:
+        out["eps_rev_status"] = "UP"
+    else:
+        out["eps_rev_status"] = "STABLE"
+    return out
+
+
 def compute_oracle_checks(t: Any, info: Dict[str, Any], rec: Dict[str, Any]) -> Dict[str, Any]:
     """Calcula Piotroski (sin reescalar), cobertura de intereses, estabilidad de márgenes y Forward Check real."""
     out: Dict[str, Any] = {
@@ -152,6 +245,11 @@ def compute_oracle_checks(t: Any, info: Dict[str, Any], rec: Dict[str, Any]) -> 
         "forward_rev_status": "MISSING",
         "forward_ok": None,
         "forward_status": "MISSING",
+        "eps_rev_status": "MISSING",
+        "eps_rev_90d_pct": None,
+        "eps_rev_30d_pct": None,
+        "eps_rev_up_30d": None,
+        "eps_rev_down_30d": None,
         "oracle_flags": [],
     }
     flags: List[str] = []
@@ -367,8 +465,16 @@ def compute_oracle_checks(t: Any, info: Dict[str, Any], rec: Dict[str, Any]) -> 
             if fwd_rev_pct < -5.0:
                 forward_failed = True
                 flags.append(f"Ventas futuras previstas a la baja ({fwd_rev_pct:.1f}%)")
+        # Revisiones de analistas (mismo módulo earningsTrend de Yahoo que revenue_estimate: sin coste extra)
+        rev_info = extract_eps_revisions(t)
+        out.update(rev_info)
+        if rev_info["eps_rev_status"] == "CUT":
+            r90 = rev_info.get("eps_rev_90d_pct")
+            r90_txt = f" ({r90:+.1f}% en 90d)" if r90 is not None else ""
+            flags.append(f"Analistas recortando el BPA previsto{r90_txt}: posible trampa de valor")
     else:
         out["forward_rev_status"] = "SKIPPED"
+        out["eps_rev_status"] = "SKIPPED"
 
     if forward_failed:
         out["forward_ok"] = False
@@ -837,11 +943,9 @@ def is_oro_puro(rec: Dict[str, Any]) -> bool:
         if cov is None or cov < 8.0:
             return False
 
-    # 5) Tribunal IA completo obligatorio: veredicto TEMPORAL + nota de riesgo entero estricto <= 4/10
-    if rec.get("ai_verdict") != "TEMPORAL":
-        return False
-    risk = rec.get("trap_risk_score")
-    if type(risk) is not int or risk < 0 or risk > 4:
+    # 5) Revisiones de analistas verificadas y SIN recortes (sustituye al Tribunal IA como filtro: 100% cuantitativo).
+    #    El Tribunal IA (Gemini) queda como asesor: se muestra en la ficha pero ni suma puntos ni bloquea.
+    if rec.get("eps_rev_status") not in ("UP", "STABLE"):
         return False
 
     return True

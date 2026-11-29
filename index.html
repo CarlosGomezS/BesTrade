@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
-<title>Cocodrilo Pro v11.4 — Gestor Patrimonial EUR</title>
+<title>Cocodrilo Pro v11.5 — Gestor Patrimonial EUR</title>
 <style>
 :root{
   --bg:#000000;
@@ -1141,7 +1141,7 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
       <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></div>
       <div class="brand-txt">
         <h1>COCODRILO PRO</h1>
-        <small id="appSubtitle">ORÁCULO <span class="ver-tag">v11.4</span></small>
+        <small id="appSubtitle">ORÁCULO <span class="ver-tag">v11.5</span></small>
       </div>
     </div>
     <div class="appbar-right">
@@ -1736,7 +1736,14 @@ let favs = readJSON(STORE.FAVS, []);
 let notes = readJSON(STORE.NOTES, {});
 let portfolio = readJSON(STORE.PORTFOLIO, []);
 let cashPot = Number(localStorage.getItem(STORE.CASH_POT) || '0');
-let stopLossMode = (localStorage.getItem(STORE.STOP_LOSS_PCT) || 'AUTO').trim().toUpperCase();
+// v11.5: "Solo Tesis" (Buffett) pasa a ser el modo por defecto. Migración única: quien tenía el AUTO antiguo
+// pasa a THESIS una sola vez; si después vuelve a elegir Táctico, se respeta.
+if(!localStorage.getItem('cocodriloApp.slDefaultThesis.v115')){
+  const prevSl = (localStorage.getItem(STORE.STOP_LOSS_PCT) || '').trim().toUpperCase();
+  if(!prevSl || prevSl === 'AUTO') localStorage.setItem(STORE.STOP_LOSS_PCT, 'THESIS');
+  localStorage.setItem('cocodriloApp.slDefaultThesis.v115', '1');
+}
+let stopLossMode = (localStorage.getItem(STORE.STOP_LOSS_PCT) || 'THESIS').trim().toUpperCase();
 let checks = readJSON(STORE.CHECKS, {});
 let localUpdatedAt = Number(localStorage.getItem(STORE.UPDATED_AT) || '0');
 let remoteUrl = localStorage.getItem(STORE.REMOTE_URL) || '';
@@ -2871,6 +2878,29 @@ function secBadge(c){
   return '';
 }
 
+function trendBadge(c){
+  if(c.trend_status === 'BAJO_SMA50') return '<span class="pill gold" title="Cotiza bajo su media de 50 sesiones: sigue cayendo. No veta la señal; escalona los tramos.">📉 En caída (&lt;SMA50)</span>';
+  if(c.trend_status === 'SOBRE_SMA50') return '<span class="pill blue" title="Cotiza sobre su media de 50 sesiones">📈 Caída frenada</span>';
+  return '';
+}
+
+function epsRevBadge(c){
+  if(c.eps_rev_status === 'CUT') return '<span class="pill red" title="Los analistas llevan 30-90 días recortando el BPA previsto">🔻 Analistas recortando</span>';
+  if(c.eps_rev_status === 'UP') return '<span class="pill" title="Los analistas están subiendo el BPA previsto">🔺 Analistas subiendo</span>';
+  return '';
+}
+
+function implGrowthNotice(c){
+  const d = c.dcf || {};
+  const ig = d.implied_growth_pct;
+  if(ig === null || ig === undefined) return '';
+  const ag = d.assumed_growth_pct;
+  const cls = ig <= 2 ? 'good' : ig <= 8 ? 'warn' : 'bad';
+  const txt = ig <= 2 ? 'el mercado pide poco' : ig <= 8 ? 'exigencia moderada' : 'el mercado pide mucho';
+  const src = d.growth_source ? `<br><small style="color:var(--muted)">Supuesto ${ag}%: ${esc(d.growth_source)}</small>` : '';
+  return `<div class="notice ${cls}" style="margin:8px 0 0">🔄 <b>DCF inverso:</b> el precio actual descuenta <b>${ig > 0 ? '+' : ''}${ig}%/año</b> de crecimiento (años 1-5) — ${txt}.${src}</div>`;
+}
+
 function aiBadge(c){
   if(!c.ai_check) return '';
   const v = c.ai_verdict;
@@ -2905,7 +2935,7 @@ function valPosPct(c){
 
 function calcDcfJs(fcfPs, netCashPs, g1Pct, rPct){
   const r = rPct / 100, g1 = g1Pct / 100;
-  const g2 = Math.min(Math.max(g1 * 0.6, 0), 0.09);
+  const g2 = Math.min(Math.max(g1 * 0.6, -0.04), 0.07);
   const gt = Math.min(Math.max(g1 * 0.3, 0), 0.025);
   if(r <= gt + 0.005 || fcfPs <= 0) return null;
   let pv = 0, cf = fcfPs;
@@ -2937,7 +2967,8 @@ Datos del Radar Cocodrilo v11.4 (convertidos a EUR):
 - Piotroski Clásico: ${pioCls} | Adaptado: ${liveC.piotroski_score ?? 'N/D'}/${liveC.piotroski_max ?? 9}
 - ROIC: ${liveC.roic_pct ?? 'N/D'}% | Margen op: ${liveC.operating_margin_pct ?? 'N/D'}% | Deuda/EBITDA: ${liveC.net_debt_ebitda ?? 'N/D'}x
 - P/FCF (caja real): ${liveC.p_fcf ?? 'N/D'}x | PER Futuro: ${liveC.forward_pe ?? 'N/D'}x
-- DCF conservador: ${dcf.intrinsic_base ? fmtEur(dcf.intrinsic_base, liveC.currency) : 'N/D'} (Obj compra -25%: ${dcf.target_price ? fmtEur(dcf.target_price, liveC.currency) : 'N/D'})${planTxt}${warns}
+- DCF conservador: ${dcf.intrinsic_base ? fmtEur(dcf.intrinsic_base, liveC.currency) : 'N/D'} (Obj compra -25%: ${dcf.target_price ? fmtEur(dcf.target_price, liveC.currency) : 'N/D'}) · Crecimiento supuesto ${dcf.assumed_growth_pct ?? 'N/D'}% (anclado a ventas) · DCF inverso: el precio descuenta ${dcf.implied_growth_pct ?? 'N/D'}%/año
+- Analistas (BPA previsto 90d): ${liveC.eps_rev_status || 'N/D'}${liveC.eps_rev_90d_pct !== null && liveC.eps_rev_90d_pct !== undefined ? ' (' + liveC.eps_rev_90d_pct + '%)' : ''} · Tendencia: ${liveC.trend_status || 'N/D'}${planTxt}${warns}
 ${news}
 Responde en español directo, TODO en EUROS (€):
 1. Negocio a 10-20 años y foso competitivo (Moat)
@@ -3059,7 +3090,7 @@ function cardHTML(rawC, includeNote = false){
           ${c.below_bear ? '<span class="pill gold">🔥 Bajo Conserv.</span>' : ''}
           ${(c.insider_buys_90d||0) > 0 ? `<span class="pill">👔 Directivos (${c.insider_buys_90d})</span>` : ''}
           ${(c.earnings_days!==null && c.earnings_days!==undefined && c.earnings_days<=10) ? `<span class="pill red">📅 Res. ${c.earnings_days}d</span>` : ''}
-          ${aiBadge(c)}
+          ${aiBadge(c)}${epsRevBadge(c)}${trendBadge(c)}
           ${warns.length ? '<span class="pill gold">⚠️ Aviso</span>' : ''}
         </div>
       </div>
@@ -3243,11 +3274,13 @@ function evaluatePortfolioSignal(pos, c, pnlPct, levels){
 
   const brokenThesis = c && (
     c.sec_verified === false ||
-    c.ai_verdict === 'PERMANENTE' ||
     (!c.passes_quality && (c.quality_score < 65 || (c.hard_fails||[]).length > 0))
   );
   if(brokenThesis){
-    return { kind:'sell', label:'🚨 SALIR / TESIS ROTA: cayó la calidad, falló SEC o IA detectó deterioro estructural', badge:'<span class="pill red">SALIR · TESIS ROTA</span>' };
+    return { kind:'sell', label:'🚨 SALIR / TESIS ROTA: cayó la calidad o falló la verificación SEC', badge:'<span class="pill red">SALIR · TESIS ROTA</span>' };
+  }
+  if(c && c.eps_rev_status === 'CUT'){
+    return { kind:'ok', label:'🔎 REVISAR TESIS: los analistas están recortando el beneficio previsto — comprueba el motivo antes de ampliar', badge:'<span class="pill gold">REVISAR</span>' };
   }
   if(!isThesis && curEur && slEur && curEur <= slEur){
     return { kind:'sell', label:`🛑 STOP LOSS (${slEur.toFixed(2)} €) ALCANZADO: llevas ${pnlPct.toFixed(1)}% — cortar pérdidas o revalidar tesis hoy`, badge:'<span class="pill red">STOP LOSS</span>' };
@@ -3652,8 +3685,8 @@ function computeSmartAllocation(risk){
     if(c.sec_verified === false){
       discarded.push({ ticker: tkr, reason: 'SEC MISMATCH' }); return;
     }
-    if(c.ai_verdict === 'PERMANENTE'){
-      discarded.push({ ticker: tkr, reason: 'IA: riesgo trampa' }); return;
+    if(c.eps_rev_status === 'CUT'){
+      discarded.push({ ticker: tkr, reason: 'Analistas recortando BPA' }); return;
     }
     if(action === 'AMPLIAR' && risk.valid.length >= 2 && curW >= 25){
       discarded.push({ ticker: tkr, reason: `Ya pesa ${curW.toFixed(0)}% (>25%)` }); return;
@@ -4580,7 +4613,7 @@ function openModal(ticker, skipLiveRefresh = false){
         ${secBadge(c)}
         ${c.below_bear ? '<span class="pill gold">🔥 Bajo Conservador</span>' : ''}
         ${(c.insider_buys_90d||0) > 0 ? `<span class="pill">👔 Directivos (${c.insider_buys_90d})</span>` : ''}
-        ${aiBadge(c)}
+        ${aiBadge(c)}${epsRevBadge(c)}${trendBadge(c)}
       </div>
       <div class="right-tools">
         <button class="star-btn ${fav ? 'fav' : ''}" id="mFavBtn">${fav ? '★' : '☆'}</button>
@@ -4637,12 +4670,13 @@ function openModal(ticker, skipLiveRefresh = false){
         <div class="dcf-card base"><span>Base (g=${dcf.assumed_growth_pct}%)</span><b style="color:#60a5fa">${fmtEur(dcf.intrinsic_base, c.currency)}</b><small style="color:#93c5fd;font-size:10.5px">Compra: <b>${fmtEur(dcf.target_price, c.currency)}</b></small></div>
         <div class="dcf-card"><span>Optimista</span><b>${fmtEur(dcf.intrinsic_bull, c.currency)}</b></div>
       </div>
+      ${implGrowthNotice(c)}
 
       <div class="tool-box">
         <div class="eyebrow">Simulador DCF interactivo (EUR)</div>
         <div class="slider-row">
           <div class="slider-top"><span>Crecimiento años 1-5</span><b id="simGVal">${dcf.assumed_growth_pct}%</b></div>
-          <input type="range" id="simG" min="0" max="25" step="0.5" value="${dcf.assumed_growth_pct}">
+          <input type="range" id="simG" min="-6" max="20" step="0.5" value="${dcf.assumed_growth_pct}">
         </div>
         <div class="slider-row">
           <div class="slider-top"><span>Rentabilidad anual exigida</span><b id="simRVal">10.0%</b></div>
