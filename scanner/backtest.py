@@ -54,7 +54,9 @@ import buffett_scanner as bs  # noqa: E402
 import oracle_v10 as o10  # noqa: E402
 
 BACKTEST_VERSION = "bt-1.1"
-APP_STRATEGY = "buffett_v2_8"   # la estrategia que usa la app (su veredicto decide los avisos y tamaños)
+APP_STRATEGY = "buffett_v2_8"
+# Prueba de robustez: ¿funciona el método sin las 4 empresas que más aportaron?
+ROBUSTNESS_EXCLUDE = ("AAPL", "MSFT", "ORCL", "INTU")   # la estrategia que usa la app (su veredicto decide los avisos y tamaños)
 ROOT = SCANNER_DIR.parent
 OUT_BACKTEST_JSON = ROOT / "data" / "backtest.json"
 
@@ -1249,11 +1251,16 @@ def run_backtest(
         }
 
     buffett: Dict[str, Any] = {"rules": BUFFETT_RULES, "validation": BUFFETT_VALIDATION, "registered": "2026-11-29"}
+    v2_sin_top = {
+        m: {t: f for t, f in fl.items() if t not in ROBUSTNESS_EXCLUDE} for m, fl in buffett_v2_by_month.items()
+    }
     for bkey, need_price, blabel, flags_src, max_pos in (
         ("buffett_real", True, "Buffett v1 (15 empresas): reglas iniciales", buffett_flags_by_month, 15),
         ("buffett_sin_precio", False, "Diagnóstico v1: los mismos negocios a cualquier precio", buffett_flags_by_month, 15),
         ("buffett_v2_8", True, "Buffett v2 (la app): 8 empresas, venta solo por 2 fallos", buffett_v2_by_month, 8),
         ("buffett_v2_15", True, "Buffett v2 con 15 empresas", buffett_v2_by_month, 15),
+        ("buffett_v2_8_sin_top4", True, "Robustez: Buffett v2 (8) sin Apple, Microsoft, Oracle ni Intuit", v2_sin_top, 8),
+        ("buffett_v2_15_sin_top4", True, "Robustez: Buffett v2 (15) sin Apple, Microsoft, Oracle ni Intuit", v2_sin_top, 15),
     ):
         sim = simulate_buffett(months, flags_src,
                                prices, bench.get("sp500"), ew_rets, require_fair_price=need_price,
@@ -1417,7 +1424,7 @@ def main() -> None:
     print(f"💾 {OUT_BACKTEST_JSON} | Veredicto: {v['code']} | Fuertes CAGR {s['cagr_pct']}% vs S&P {b['cagr_pct']}% vs universo {u['cagr_pct']}%")
     for r in v["reasons"]:
         print("   " + r)
-    for bk in ("buffett_real", "buffett_sin_precio", "buffett_v2_8", "buffett_v2_15"):
+    for bk in ("buffett_real", "buffett_sin_precio", "buffett_v2_8", "buffett_v2_15", "buffett_v2_8_sin_top4", "buffett_v2_15_sin_top4"):
         bb = payload["buffett"][bk]
         print(f"🎩 {bk}: {bb['verdict']['code']} | CAGR {bb['stats']['cagr_pct']}% | vs universo {bb['excess_vs_universe_pct_year']} (t={bb['excess_vs_universe_t']}) | compras {bb['events']['n']}")
         for r in bb["verdict"]["reasons"]:
