@@ -267,6 +267,15 @@ class TestEndToEnd(unittest.TestCase):
         st = res["strategies"]["fuertes"]["stats"]
         self.assertIsNotNone(st["cagr_pct"])
         self.assertEqual(res["benchmarks"]["sp500"]["stats"]["months"], res["period"]["months"])
+        # Variantes predefinidas evaluadas por mitades, con diagnóstico de cada señal fuerte
+        for k in ("v_fuertes_tendencia", "v_amplia_tendencia", "v_calidad_precio_justo", "v_calidad_tendencia"):
+            self.assertIn(k, res["strategies"])
+            self.assertIsInstance(res["strategies"][k]["robust"], bool)
+            self.assertIn("first_half", res["strategies"][k])
+        ev = [e for e in res["all_strong_events"] if e["ticker"] == "CHEAP"][0]
+        self.assertEqual(ev["split_factor"], 1.0)
+        self.assertLess(ev["p_fcf"], 15)
+        self.assertIsInstance(res["robust_variants"], list)
 
 
 class TestScannerSizing(unittest.TestCase):

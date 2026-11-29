@@ -63,11 +63,44 @@ BT_COST_PCT = float(os.environ.get("BT_COST_PCT", "0.2"))   # coste por operaci�
 BT_MIN_MCAP_USD = float(os.environ.get("BT_MIN_MCAP_USD", "1000000000"))
 SEC_MIN_INTERVAL_S = 0.13   # < 10 peticiones/segundo (límite oficial de la SEC)
 
-PORTFOLIOS = {
-    "fuertes": {"label": "ENTRAR YA + GANGA", "tiers": ("ENTRADA_YA", "GANGA"), "max_n": 10},
-    "amplia": {"label": "ENTRAR YA + GANGA + MUY BUENA", "tiers": ("ENTRADA_YA", "GANGA", "MUY_BUENA"), "max_n": 15},
-    "todas": {"label": "Todas las OPORTUNIDAD", "tiers": ("ENTRADA_YA", "GANGA", "MUY_BUENA", "BUENA"), "max_n": 20},
+STRONG = ("ENTRADA_YA", "GANGA")
+BROAD = ("ENTRADA_YA", "GANGA", "MUY_BUENA")
+ALL_OPP = ("ENTRADA_YA", "GANGA", "MUY_BUENA", "BUENA")
+
+
+def _by_conviction(r: Dict[str, Any]) -> float:
+    return -(r.get("conviction_score") or 0)
+
+
+def _by_quality(r: Dict[str, Any]) -> Tuple[float, float]:
+    return (-(r.get("quality_score") or 0), -(r.get("conviction_score") or 0))
+
+
+# Estrategias evaluadas. Las 3 primeras son la app tal cual; las "variantes" se definieron ANTES de ver
+# sus resultados (no se ajustan a posteriori) y solo cuentan si funcionan en las DOS mitades del periodo.
+PORTFOLIOS: Dict[str, Dict[str, Any]] = {
+    "fuertes": {"label": "ENTRAR YA + GANGA", "max_n": 10, "sort": _by_conviction,
+                "filter": lambda r: r.get("opportunity_tier") in STRONG},
+    "amplia": {"label": "ENTRAR YA + GANGA + MUY BUENA", "max_n": 15, "sort": _by_conviction,
+               "filter": lambda r: r.get("opportunity_tier") in BROAD},
+    "todas": {"label": "Todas las OPORTUNIDAD", "max_n": 20, "sort": _by_conviction,
+              "filter": lambda r: r.get("opportunity_tier") in ALL_OPP},
+    "v_fuertes_tendencia": {"label": "Variante: fuertes solo si el precio ya no cae (> media 10 meses)", "max_n": 10,
+                            "sort": _by_conviction, "variant": True,
+                            "filter": lambda r: r.get("opportunity_tier") in STRONG and r.get("trend_up")},
+    "v_amplia_tendencia": {"label": "Variante: amplia solo si el precio ya no cae (> media 10 meses)", "max_n": 15,
+                           "sort": _by_conviction, "variant": True,
+                           "filter": lambda r: r.get("opportunity_tier") in BROAD and r.get("trend_up")},
+    "v_calidad_precio_justo": {"label": "Variante: calidad ≥85 a precio razonable (P/FCF ≤ 25), sin exigir caída",
+                               "max_n": 20, "sort": _by_quality, "variant": True,
+                               "filter": lambda r: r.get("passes_quality") and (r.get("quality_score") or 0) >= 85
+                               and r.get("p_fcf") is not None and 0 < r["p_fcf"] <= 25},
+    "v_calidad_tendencia": {"label": "Variante: calidad ≥85, P/FCF ≤ 25 y tendencia alcista", "max_n": 20,
+                            "sort": _by_quality, "variant": True,
+                            "filter": lambda r: r.get("passes_quality") and (r.get("quality_score") or 0) >= 85
+                            and r.get("p_fcf") is not None and 0 < r["p_fcf"] <= 25 and r.get("trend_up")},
 }
+HALF_SPLIT = "2020-01"
 BENCH_SYMBOLS = {"sp500": "SPY", "msci_world": "URTH"}
 
 # --- Etiquetas US-GAAP (por orden de prioridad) ---
@@ -430,6 +463,13 @@ class PriceBook:
         window = self.close[ticker].iloc[max(0, i - 11): i + 1].dropna()
         return float(window.max()) if not window.empty else None
 
+    def sma(self, ticker: str, m: pd.Period, months: int = 10) -> Optional[float]:
+        i = self._pos.get(m)
+        if i is None or ticker not in self.close.columns or i + 1 < months:
+            return None
+        window = self.close[ticker].iloc[i - months + 1: i + 1].dropna()
+        return float(window.mean()) if len(window) == months else None
+
     def dividend_yield_pct(self, ticker: str, m: pd.Period) -> Optional[float]:
         i = self._pos.get(m)
         p = self.price(ticker, m)
@@ -602,6 +642,9 @@ def evaluate_company_month(
     record["opportunity_tier"] = tier
     record["conviction_score"] = bs.compute_conviction_score(record)
     record["mcap"] = mcap
+    record["split_factor"] = factor
+    sma10 = prices.sma(t, m, 10)
+    record["trend_up"] = bool(sma10 and price >= sma10)
     return record
 
 
@@ -722,6 +765,8 @@ def run_backtest(
     bench_rets: Dict[str, List[Optional[float]]] = {k: [] for k in bench}
     dates: List[str] = []
     signals_by_month: Dict[pd.Period, Dict[str, str]] = {}
+    sel_by_month: Dict[str, Dict[pd.Period, set]] = {k: {} for k in PORTFOLIOS}
+    detail_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
     tier_counts: Dict[str, int] = {}
 
     def bench_ret(series: Optional[pd.Series], m0: pd.Period, m1: pd.Period) -> Optional[float]:
@@ -766,16 +811,32 @@ def run_backtest(
             bench_rets[k].append(bench_ret(ser, m, m_next))
 
         month_sig: Dict[str, str] = {}
+        month_detail: Dict[str, Dict[str, Any]] = {}
         for r in recs:
             if r.get("opportunity_tier"):
                 month_sig[r["ticker"]] = r["opportunity_tier"]
                 tier_counts[r["opportunity_tier"]] = tier_counts.get(r["opportunity_tier"], 0) + 1
+                if r["opportunity_tier"] in STRONG:
+                    month_detail[r["ticker"]] = {
+                        "price": round(r["price"], 2),
+                        "mcap_b": round(r["mcap"] / 1e9, 1),
+                        "p_fcf": round(r["p_fcf"], 1) if r.get("p_fcf") else None,
+                        "pe": round(r["forward_pe"], 1) if r.get("forward_pe") else None,
+                        "discount_pct": r.get("discount_vs_base_pct"),
+                        "drawdown_pct": r.get("drawdown_52w_pct"),
+                        "quality": r.get("quality_score"),
+                        "roic_pct": round(r["roic_pct"], 1) if r.get("roic_pct") is not None else None,
+                        "split_factor": r.get("split_factor"),
+                        "trend_up": r.get("trend_up"),
+                    }
         signals_by_month[m] = month_sig
+        detail_by_month[m] = month_detail
 
         for key, cfg in PORTFOLIOS.items():
-            picks = [r for r in recs if r.get("opportunity_tier") in cfg["tiers"]]
-            picks.sort(key=lambda r: -(r.get("conviction_score") or 0))
+            picks = [r for r in recs if cfg["filter"](r)]
+            picks.sort(key=cfg["sort"])
             picks = picks[: cfg["max_n"]]
+            sel_by_month[key][m] = {r["ticker"] for r in picks}
             rets = []
             for r in picks:
                 x = prices.ret(r["ticker"], m, m_next)
@@ -802,11 +863,11 @@ def run_backtest(
         hits_uni = hits_spy = n_ev = 0
         for i in range(len(months) - 1):
             m = months[i]
-            cur = {t for t, tier in signals_by_month.get(m, {}).items() if tier in cfg["tiers"]}
+            cur = sel_by_month[key].get(m, set())
             prev = set()
             for back in range(1, 7):  # nueva = no estaba en los 6 meses anteriores
                 if i - back >= 0:
-                    prev |= {t for t, tier in signals_by_month.get(months[i - back], {}).items() if tier in cfg["tiers"]}
+                    prev |= sel_by_month[key].get(months[i - back], set())
             for t in sorted(cur - prev):
                 n_ev += 1
                 fwd: Dict[str, Optional[float]] = {}
@@ -836,9 +897,10 @@ def run_backtest(
                     r12.append(fwd["r12"])
                 if key == "fuertes":
                     recent_events.append({
-                        "month": str(m), "ticker": t, "tier": signals_by_month[m][t],
+                        "month": str(m), "ticker": t, "tier": signals_by_month[m].get(t),
                         "ret_12m_pct": round(fwd["r12"] * 100, 1) if fwd.get("r12") is not None else None,
                         "excess_12m_vs_universe_pct": round(fwd["x12_uni"] * 100, 1) if fwd.get("x12_uni") is not None else None,
+                        **(detail_by_month.get(m, {}).get(t) or {}),
                     })
 
         def pct(lst: List[float], fn) -> Optional[float]:
@@ -866,12 +928,24 @@ def run_backtest(
             out.append(round(eq, 2))
         return out
 
+    half_idx = next((j for j, d in enumerate(dates) if d >= HALF_SPLIT), len(dates))
     strategies: Dict[str, Any] = {}
     for key, cfg in PORTFOLIOS.items():
         ex_uni, t_uni = excess_tstat(port_rets[key], ew_rets)
         ex_spy, t_spy = excess_tstat(port_rets[key], bench_rets.get("sp500") or [])
+        h1 = excess_tstat(port_rets[key][:half_idx], ew_rets[:half_idx])
+        h2 = excess_tstat(port_rets[key][half_idx:], ew_rets[half_idx:])
+        robust = (
+            t_uni is not None and t_uni >= 2.0 and (ex_spy or -1) > 0
+            and h1[0] is not None and h1[0] > 0 and (h1[1] or 0) >= 1.0
+            and h2[0] is not None and h2[0] > 0 and (h2[1] or 0) >= 1.0
+        )
         strategies[key] = {
             "label": cfg["label"],
+            "variant": bool(cfg.get("variant")),
+            "first_half": {"period": f"{dates[0] if dates else ''} → {HALF_SPLIT}", "excess_vs_universe_pct_year": h1[0], "t": h1[1]},
+            "second_half": {"period": f"{HALF_SPLIT} → {dates[-1] if dates else ''}", "excess_vs_universe_pct_year": h2[0], "t": h2[1]},
+            "robust": robust,
             "max_positions": cfg["max_n"],
             "stats": perf_stats(port_rets[key]),
             "months_invested": port_invested[key],
@@ -904,6 +978,8 @@ def run_backtest(
         "period": {"start": str(months[0]), "end": str(months[-1]), "months": len(months) - 1},
         "tier_counts": tier_counts,
         "recent_strong_events": recent_events[:40],
+        "all_strong_events": recent_events,
+        "robust_variants": [k for k, v in strategies.items() if v.get("variant") and v.get("robust")],
         "last_month_signals": [
             {"ticker": t, "tier": tier}
             for t, tier in sorted(signals_by_month.get(months[-2], {}).items(), key=lambda x: x[1])
