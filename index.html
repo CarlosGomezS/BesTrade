@@ -2868,7 +2868,9 @@ function statusBadge(c){
   const st = typeof c === 'string' ? c : c.status;
   const tier = typeof c === 'object' ? c.opportunity_tier : null;
   if(st==='OPORTUNIDAD'){
-    if(tier==='ENTRADA_YA') return '<span class="pill entrar-ya">🚨 ENTRAR YA</span>';
+    if(tier==='ENTRADA_YA') return btVerdictCode() === 'VALIDADA'
+      ? '<span class="pill entrar-ya">🚨 ENTRAR YA</span>'
+      : '<span class="pill entrar-ya" title="Señal máxima del radar. La prueba histórica no valida comprar sin estudiarla.">🔎 IDEA TOP (estudiar)</span>';
     if(tier==='GANGA') return '<span class="pill ganga">🏆 GANGA</span>';
     if(tier==='MUY_BUENA') return '<span class="pill">🥇 MUY BUENA</span>';
     if(tier==='BUENA') return '<span class="pill blue">🥈 BUENA</span>';
@@ -3555,8 +3557,10 @@ function renderRadarView(){
   const webTrimNote = (payload.total_ok && all.length && payload.total_ok > all.length) ? ` · ${all.length} en web/${payload.total_ok}` : '';
   $('heroEyebrow').textContent = `${fmtShortDate(payload.generated_at) || 'Sin fecha'} · ${(payload.universe_mode||'global').toUpperCase()}${webTrimNote} · ${fmtVer(payload.scanner_version)}`;
   if(entrarYaN > 0){
-    $('heroTitle').textContent = `🚨 ${entrarYaN} señal${entrarYaN===1?'':'es'} de ENTRAR YA (${oppN} oport.)`;
-    $('heroSub').textContent = 'Anomalía extrema + calidad élite + verificación SEC y Tribunal IA favorable.';
+    $('heroTitle').textContent = btVerdictCode() === 'VALIDADA'
+      ? `🚨 ${entrarYaN} señal${entrarYaN===1?'':'es'} de ENTRAR YA (${oppN} oport.)`
+      : `🔎 ${entrarYaN} idea${entrarYaN===1?'':'s'} top para estudiar (${oppN} oport.)`;
+    $('heroSub').textContent = 'Calidad élite + gran descuento + cuentas oficiales SEC verificadas.';
   } else if(oroN > 0){
     $('heroTitle').textContent = `👑 ${oroN} señal${oroN===1?'':'es'} ORO PURO (${oppN} oport.)`;
     $('heroSub').textContent = 'Piotroski sólido, SEC MATCH ≤15%, previsiones futuras OK y riesgo de trampa bajo.';

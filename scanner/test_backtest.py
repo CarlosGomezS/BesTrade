@@ -325,5 +325,25 @@ class TestScannerSizing(unittest.TestCase):
         self.assertLess(silly["quality_score"], normal["quality_score"])
 
 
+class TestAlertWording(unittest.TestCase):
+    def test_no_buy_order_until_validated(self):
+        not_ok = bs.strong_alert_wording("NO_VALIDADA")
+        self.assertNotIn("ENTRAR YA", not_ok["header"] + not_ok["item"] + not_ok["push"])
+        self.assertIn("NO demuestra", not_ok["footer"])
+        self.assertEqual(not_ok["validated"], "")
+        self.assertNotIn("ENTRAR YA", bs.strong_alert_wording("PENDIENTE")["push"])
+        ok = bs.strong_alert_wording("VALIDADA")
+        self.assertIn("ENTRAR YA", ok["header"])
+        self.assertTrue(ok["validated"])
+        rec = {"ticker": "ACME", "name": "Acme", "region": "EE. UU.", "price": 10.0, "currency": "USD",
+               "drawdown_52w_pct": -30.0, "quality_score": 95, "roic_pct": 20.0, "net_debt_ebitda": 0.1,
+               "p_fcf": 9.0, "forward_pe": 9.0, "dcf": None, "status": "OPORTUNIDAD"}
+        with patch.object(bs, "load_backtest_verdict", return_value="NO_VALIDADA"), \
+                patch.object(bs, "get_fx_rate", return_value=1.0):
+            msg = bs.build_urgent_telegram_alert([rec])
+        self.assertIn("IDEA A ESTUDIAR", msg)
+        self.assertNotIn("ALERTA MÁXIMA: ENTRAR YA", msg)
+
+
 if __name__ == "__main__":
     unittest.main()

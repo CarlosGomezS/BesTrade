@@ -554,6 +554,37 @@ def load_backtest_verdict(path: Optional[Path] = None) -> str:
         return "PENDIENTE"
 
 
+def strong_alert_wording(verdict: Optional[str] = None) -> Dict[str, str]:
+    """Textos de las alertas fuertes. Mientras la prueba histórica no VALIDE la estrategia, no se dice
+    "ENTRAR YA" (sería una orden de compra que los datos no respaldan): se avisa como idea a estudiar."""
+    v = verdict or load_backtest_verdict()
+    if v == "VALIDADA":
+        return {
+            "validated": "1",
+            "header": "🚨🔥🚨 <b>ALERTA MÁXIMA: ENTRAR YA</b> 🚨🔥🚨",
+            "item": "ENTRAR YA",
+            "push": "🚨 ENTRAR YA",
+            "footer": (
+                "\n⚡ <b>ACCIÓN:</b> dedica 3 minutos a confirmar las noticias de hoy y el último trimestre; "
+                "si no hay fraude ni deterioro estructural, entra escalonado y respeta el peso máximo."
+            ),
+        }
+    why = {
+        "NO_VALIDADA": "la prueba histórica 2014-hoy NO demuestra que estas señales batan al índice",
+        "PROMETEDORA": "la prueba histórica es prometedora pero no concluyente",
+    }.get(v, "la prueba histórica todavía no está hecha")
+    return {
+        "validated": "",
+        "header": "🔎 <b>IDEA FUERTE A ESTUDIAR</b> (no es una orden de compra)",
+        "item": "IDEA A ESTUDIAR",
+        "push": "🔎 Idea a estudiar",
+        "footer": (
+            f"\nℹ️ <b>Importante:</b> {why}. Úsala para investigar la empresa; "
+            "tu dinero principal, en tu cartera indexada."
+        ),
+    }
+
+
 def recommended_position_pct(rec: Dict[str, Any], verdict: str) -> float:
     tier_key = "ORO_PURO" if rec.get("oro_puro") else (rec.get("opportunity_tier") or "")
     base = MAX_POSITION_PCT_BY_TIER.get(tier_key, 0.0)
@@ -1584,7 +1615,7 @@ def send_fcm_urgent_alerts(entradas_ya: List[Dict[str, Any]]) -> int:
             plan_txt = f" · T1: {t1_str} | Salida: {plan['exit1']:.2f}€ | {sl_str}"
         else:
             plan_txt = ""
-        title = f"🚨 ENTRAR YA: {tkr} ({name})"
+        title = f"{strong_alert_wording()['push']}: {tkr} ({name})"
         body = (
             f"{oro_prefix}{price_txt} (52s: {dd_txt}) · Score {r.get('quality_score', '—')}/100{plan_txt}"
         )
@@ -1971,21 +2002,19 @@ def format_detailed_opp(r: Dict[str, Any], header_line: str) -> str:
 
 def build_urgent_telegram_alert(entradas_ya: List[Dict[str, Any]], gap_pts: Optional[float] = None) -> str:
     now_str = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+    wording = strong_alert_wording()
     lines = [
-        "🚨🔥🚨 <b>ALERTA MÁXIMA: ENTRAR YA</b> 🚨🔥🚨",
-        f"<i>{now_str} · Oportunidad extrema detectada por Radar Cocodrilo v11.6</i>",
+        wording["header"],
+        f"<i>{now_str} · Señal máxima del Radar Cocodrilo v11.6</i>",
     ]
     if gap_pts is not None and gap_pts >= 12:
         lines.append(f"⚡ <b>MUY DESPLAZADA DEL RESTO:</b> saca <b>+{gap_pts:.0f} pts</b> de ventaja al siguiente valor.")
 
     for idx, r in enumerate(entradas_ya[:3], start=1):
-        hdr = f"\n🚨👑 <b>#{idx} ENTRAR YA — {esc_html(r['name'])} ({esc_html(r['ticker'])})</b> · <i>{esc_html(r['region'])}</i>"
+        hdr = f"\n🚨👑 <b>#{idx} {wording['item']} — {esc_html(r['name'])} ({esc_html(r['ticker'])})</b> · <i>{esc_html(r['region'])}</i>"
         lines.append(format_detailed_opp(r, hdr))
 
-    lines.append(
-        "\n⚡ <b>ACCIÓN INMEDIATA:</b> dedica 3 minutos a confirmar las noticias de hoy y el último trimestre; "
-        "si no hay fraude ni deterioro estructural, es zona de entrada escalonada."
-    )
+    lines.append(wording["footer"])
     return "\n".join(lines)
 
 
@@ -2038,10 +2067,16 @@ def build_telegram_report(
         lines.append(f"🌡️ <b>Clima {esc_html(market_ctx['regime'])}:</b> {parts_m}")
 
     if entradas_ya:
-        lines.append("\n🟥🟥🟥🟥🟥🟥🟥🟥🟥🟥\n🚨🔥 <b>ENTRAR YA — OPORTUNIDAD HISTÓRICA</b> 🔥🚨\n🟥🟥🟥🟥🟥🟥🟥🟥🟥🟥")
+        wording = strong_alert_wording()
+        if wording["validated"]:
+            lines.append("\n🟥🟥🟥🟥🟥🟥🟥🟥🟥🟥\n🚨🔥 <b>ENTRAR YA — OPORTUNIDAD HISTÓRICA</b> 🔥🚨\n🟥🟥🟥🟥🟥🟥🟥🟥🟥🟥")
+        else:
+            lines.append("\n" + wording["header"])
         for idx, r in enumerate(entradas_ya[:3], start=1):
-            hdr = f"\n🚨👑 <b>#{idx} ENTRAR YA — {esc_html(r['name'])} ({esc_html(r['ticker'])})</b> · <i>{esc_html(r['region'])}</i>"
+            hdr = f"\n🚨👑 <b>#{idx} {wording['item']} — {esc_html(r['name'])} ({esc_html(r['ticker'])})</b> · <i>{esc_html(r['region'])}</i>"
             lines.append(format_detailed_opp(r, hdr))
+        if not wording["validated"]:
+            lines.append(wording["footer"])
 
     if gangas:
         lines.append("\n━━━━━━━━━━━━━━━━━━━\n🚨🏆 <b>GANGA EXCEPCIONAL (MÁXIMA CONVICCIÓN)</b> 🏆🚨\n━━━━━━━━━━━━━━━━━━━")
@@ -3095,7 +3130,7 @@ def main() -> None:
             send_fcm_urgent_alerts(new_entradas)
             save_alert_cooldown(new_entradas, cooldown_map)
             print(f"🚨 ALERTA MÁXIMA enviada ({len(new_entradas)} nuevas ENTRAR YA).")
-            if URGENT_DOUBLE_PING:
+            if URGENT_DOUBLE_PING and strong_alert_wording()["validated"]:
                 time.sleep(25)
                 tickers_str = ", ".join(r["ticker"] for r in new_entradas[:3])
                 send_telegram(f"🔔🚨 <b>RECORDATORIO URGENTE COCODRILO:</b> revisa <b>{esc_html(tickers_str)}</b> ahora mismo (zona ENTRAR YA).")
