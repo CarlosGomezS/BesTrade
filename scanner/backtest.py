@@ -107,6 +107,75 @@ PORTFOLIOS: Dict[str, Dict[str, Any]] = {
 HALF_SPLIT = "2020-01"
 
 # =====================================================================================
+# EXPERIMENTOS (29-nov-2026, fijados antes de ver resultados): otras estrategias conocidas,
+# completas, sin las 4 de Buffett v2 (AAPL, MSFT, ORCL, INTU) y sin las 10 que más subieron en el periodo.
+# =====================================================================================
+LEVERAGE = 1.5
+BORROW_RATE_PCT = 4.0   # interés anual del dinero prestado
+
+
+def _mom_desc(r: Dict[str, Any]) -> float:
+    return -(r.get("mom_12_1") if r.get("mom_12_1") is not None else -9.0)
+
+
+def _vol_asc(r: Dict[str, Any]) -> float:
+    return r.get("vol_12m") if r.get("vol_12m") is not None else 9.0
+
+
+def _is_quality(r: Dict[str, Any]) -> bool:
+    return bool(r.get("passes_quality")) and (r.get("quality_score") or 0) >= 80
+
+
+EXPERIMENT_BASE: Dict[str, Dict[str, Any]] = {
+    "x_mom20": {"label": "Momentum: las 20 que más subieron (12 meses)", "max_n": 20, "sort": _mom_desc,
+                "pick": lambda r: r.get("mom_12_1") is not None},
+    "x_mom10": {"label": "Momentum concentrado: las 10 que más subieron", "max_n": 10, "sort": _mom_desc,
+                "pick": lambda r: r.get("mom_12_1") is not None},
+    "x_cal_mom": {"label": "Calidad ≥80 + momentum (20)", "max_n": 20, "sort": _mom_desc,
+                  "pick": lambda r: _is_quality(r) and r.get("mom_12_1") is not None},
+    "x_baja_vol": {"label": "Baja volatilidad: las 30 más tranquilas", "max_n": 30, "sort": _vol_asc,
+                   "pick": lambda r: r.get("vol_12m") is not None},
+    "x_cal_baja_vol": {"label": "Calidad ≥80 + baja volatilidad (20)", "max_n": 20, "sort": _vol_asc,
+                       "pick": lambda r: _is_quality(r) and r.get("vol_12m") is not None},
+}
+LEVERAGED_EXPERIMENTS = ("x_mom20", "x_cal_mom")
+
+
+def top_performers(prices: "PriceBook", tickers: Iterable[str], months: List[pd.Period], n: int = 10) -> List[str]:
+    """Las n empresas que más subieron en TODO el periodo (información del futuro: solo para quitarlas)."""
+    out = []
+    for t in tickers:
+        if t not in prices.adj.columns:
+            continue
+        col = prices.adj[t].loc[[m for m in months if m in prices.adj.index]].dropna()
+        if len(col) >= 24 and col.iloc[0] > 0:
+            out.append((float(col.iloc[-1] / col.iloc[0]), t))
+    out.sort(reverse=True)
+    return [t for _, t in out[:n]]
+
+
+def build_experiments(top10: List[str]) -> Dict[str, Dict[str, Any]]:
+    excl_sets = {"": frozenset(), "_sin_top4": frozenset(ROBUSTNESS_EXCLUDE), "_sin_top10": frozenset(top10)}
+    out: Dict[str, Dict[str, Any]] = {}
+    for base_key, cfg in EXPERIMENT_BASE.items():
+        for suf, ex in excl_sets.items():
+            pick = cfg["pick"]
+            out[base_key + suf] = {
+                "label": cfg["label"] + {"": "", "_sin_top4": " · sin las 4", "_sin_top10": " · sin las 10 mejores"}[suf],
+                "max_n": cfg["max_n"],
+                "sort": cfg["sort"],
+                "experiment": True,
+                "exclusion": suf or "completa",
+                "filter": (lambda r, _p=pick, _ex=ex: r["ticker"] not in _ex and _p(r)),
+            }
+    return out
+
+
+def leverage_rets(rets: List[Optional[float]], lev: float = LEVERAGE, borrow_pct: float = BORROW_RATE_PCT) -> List[Optional[float]]:
+    cost = (lev - 1.0) * borrow_pct / 100.0 / 12.0
+    return [None if r is None else max(-1.0, lev * r - cost) for r in rets]
+
+# =====================================================================================
 # "BUFFETT DE VERDAD" — reglas fijadas ANTES de ver resultados (29-nov-2026). No se retocan a posteriori.
 # =====================================================================================
 BUFFETT_RULES = {
@@ -728,6 +797,26 @@ class PriceBook:
             return None
         return float(v) if pd.notna(v) and v > 0 else None
 
+    def momentum_12_1(self, ticker: str, m: pd.Period) -> Optional[float]:
+        """Rentabilidad de los 12 meses previos sin contar el último (clásico «12-1»), con dividendos."""
+        i = self._pos.get(m)
+        if i is None or i < 12 or ticker not in self.adj.columns:
+            return None
+        a, b = self.adj[ticker].iloc[i - 12], self.adj[ticker].iloc[i - 1]
+        if pd.isna(a) or pd.isna(b) or a <= 0:
+            return None
+        return float(b) / float(a) - 1.0
+
+    def vol_12m(self, ticker: str, m: pd.Period) -> Optional[float]:
+        i = self._pos.get(m)
+        if i is None or i < 12 or ticker not in self.adj.columns:
+            return None
+        w = self.adj[ticker].iloc[i - 12: i + 1].dropna()
+        if len(w) < 13:
+            return None
+        r = w.pct_change().dropna()
+        return float(r.std()) if len(r) >= 11 else None
+
     def high_12m(self, ticker: str, m: pd.Period) -> Optional[float]:
         i = self._pos.get(m)
         if i is None or ticker not in self.close.columns:
@@ -917,6 +1006,8 @@ def evaluate_company_month(
     record["split_factor"] = factor
     sma10 = prices.sma(t, m, 10)
     record["trend_up"] = bool(sma10 and price >= sma10)
+    record["mom_12_1"] = prices.momentum_12_1(t, m)
+    record["vol_12m"] = prices.vol_12m(t, m)
     return record
 
 
@@ -1029,15 +1120,19 @@ def run_backtest(
     state_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
     dcf_cache: Dict[Tuple[str, str], Any] = {}
 
-    port_rets: Dict[str, List[Optional[float]]] = {k: [] for k in PORTFOLIOS}
-    port_invested: Dict[str, int] = {k: 0 for k in PORTFOLIOS}
-    port_holdings_n: Dict[str, List[int]] = {k: [] for k in PORTFOLIOS}
-    prev_w: Dict[str, Dict[str, float]] = {k: {} for k in PORTFOLIOS}
+    top10 = top_performers(prices, companies.keys(), months, 10)
+    PORTS: Dict[str, Dict[str, Any]] = dict(PORTFOLIOS)
+    PORTS.update(build_experiments(top10))
+
+    port_rets: Dict[str, List[Optional[float]]] = {k: [] for k in PORTS}
+    port_invested: Dict[str, int] = {k: 0 for k in PORTS}
+    port_holdings_n: Dict[str, List[int]] = {k: [] for k in PORTS}
+    prev_w: Dict[str, Dict[str, float]] = {k: {} for k in PORTS}
     ew_rets: List[Optional[float]] = []
     bench_rets: Dict[str, List[Optional[float]]] = {k: [] for k in bench}
     dates: List[str] = []
     signals_by_month: Dict[pd.Period, Dict[str, str]] = {}
-    sel_by_month: Dict[str, Dict[pd.Period, set]] = {k: {} for k in PORTFOLIOS}
+    sel_by_month: Dict[str, Dict[pd.Period, set]] = {k: {} for k in PORTS}
     detail_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
     tier_counts: Dict[str, int] = {}
     buffett_flags_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
@@ -1113,7 +1208,7 @@ def run_backtest(
         signals_by_month[m] = month_sig
         detail_by_month[m] = month_detail
 
-        for key, cfg in PORTFOLIOS.items():
+        for key, cfg in PORTS.items():
             picks = [r for r in recs if cfg["filter"](r)]
             picks.sort(key=cfg["sort"])
             picks = picks[: cfg["max_n"]]
@@ -1139,7 +1234,7 @@ def run_backtest(
     # --- Estudio de señales: cada entrada NUEVA y qué pasó a 3/6/12 meses ---
     events: Dict[str, Dict[str, Any]] = {}
     recent_events: List[Dict[str, Any]] = []
-    for key, cfg in PORTFOLIOS.items():
+    for key, cfg in PORTS.items():
         ex12_uni, ex12_spy, ex6_uni, r12 = [], [], [], []
         hits_uni = hits_spy = n_ev = 0
         for i in range(len(months) - 1):
@@ -1211,7 +1306,7 @@ def run_backtest(
 
     half_idx = next((j for j, d in enumerate(dates) if d >= HALF_SPLIT), len(dates))
     strategies: Dict[str, Any] = {}
-    for key, cfg in PORTFOLIOS.items():
+    for key, cfg in PORTS.items():
         ex_uni, t_uni = excess_tstat(port_rets[key], ew_rets)
         ex_spy, t_spy = excess_tstat(port_rets[key], bench_rets.get("sp500") or [])
         h1 = excess_tstat(port_rets[key][:half_idx], ew_rets[:half_idx])
@@ -1261,6 +1356,8 @@ def run_backtest(
         ("buffett_v2_15", True, "Buffett v2 con 15 empresas", buffett_v2_by_month, 15),
         ("buffett_v2_8_sin_top4", True, "Robustez: Buffett v2 (8) sin Apple, Microsoft, Oracle ni Intuit", v2_sin_top, 8),
         ("buffett_v2_15_sin_top4", True, "Robustez: Buffett v2 (15) sin Apple, Microsoft, Oracle ni Intuit", v2_sin_top, 15),
+        ("buffett_v2_8_sin_top10", True, "Robustez: Buffett v2 (8) sin las 10 que más subieron",
+         {m: {t: f for t, f in fl.items() if t not in set(top10)} for m, fl in buffett_v2_by_month.items()}, 8),
     ):
         sim = simulate_buffett(months, flags_src,
                                prices, bench.get("sp500"), ew_rets, require_fair_price=need_price,
@@ -1296,8 +1393,33 @@ def run_backtest(
     buffett["app_strategy"] = APP_STRATEGY
     buffett["rules_v2"] = br.RULES
 
+    experiments: List[Dict[str, Any]] = []
+
+    def exp_row(key: str, label: str, rets: List[Optional[float]], exclusion: str, extra: Optional[Dict[str, Any]] = None):
+        st = perf_stats([r for r in rets if r is not None]) if any(r is not None for r in rets) else perf_stats([])
+        ex_s, t_s = excess_tstat(rets, bench_rets.get("sp500") or [])
+        h1 = excess_tstat(rets[:half_idx], (bench_rets.get("sp500") or [])[:half_idx])
+        h2 = excess_tstat(rets[half_idx:], (bench_rets.get("sp500") or [])[half_idx:])
+        row = {"key": key, "label": label, "exclusion": exclusion, "stats": st,
+               "excess_vs_sp500_pct_year": ex_s, "t": t_s,
+               "first_half_excess_vs_sp500": h1[0], "second_half_excess_vs_sp500": h2[0],
+               "equity": curve(rets)}
+        row.update(extra or {})
+        experiments.append(row)
+
+    for key, cfg in PORTS.items():
+        if not cfg.get("experiment"):
+            continue
+        exp_row(key, cfg["label"], port_rets[key], cfg["exclusion"], {"avg_positions": strategies[key]["avg_positions"]})
+        base = key.split("_sin_")[0]
+        if base in LEVERAGED_EXPERIMENTS:
+            exp_row(key + "_x1.5", cfg["label"] + f" · con dinero prestado x{LEVERAGE:g}", leverage_rets(port_rets[key]), cfg["exclusion"])
+    exp_row("sp500_x1.5", f"S&P 500 con dinero prestado x{LEVERAGE:g}", leverage_rets(bench_rets.get("sp500") or []), "completa")
+
     recent_events.sort(key=lambda e: e["month"], reverse=True)
     res = {
+        "experiments": experiments,
+        "experiments_top10_excluded": top10,
         "buffett": buffett,
         "strategies": strategies,
         "benchmarks": benchmarks,

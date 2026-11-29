@@ -277,7 +277,11 @@ class TestEndToEnd(unittest.TestCase):
         self.assertLess(ev["p_fcf"], 15)
         self.assertIsInstance(res["robust_variants"], list)
         self.assertEqual(res["buffett"]["app_strategy"], "buffett_v2_8")
-        for bk in ("buffett_v2_8_sin_top4", "buffett_v2_15_sin_top4"):
+        keys = {e["key"] for e in res["experiments"]}
+        for k in ("x_mom20", "x_mom20_sin_top4", "x_mom20_sin_top10", "x_cal_mom_sin_top10_x1.5", "x_baja_vol", "sp500_x1.5"):
+            self.assertIn(k, keys)
+        self.assertLessEqual(len(res["experiments_top10_excluded"]), 10)
+        for bk in ("buffett_v2_8_sin_top4", "buffett_v2_15_sin_top4", "buffett_v2_8_sin_top10"):
             self.assertIn(bk, res["buffett"])
             self.assertFalse(set(b["ticker"] for b in res["buffett"][bk]["buys"]) & set(bt.ROBUSTNESS_EXCLUDE))
         self.assertIn(res["buffett"]["buffett_v2_8"]["vs_index"], ("MEJOR", "SIMILAR", "PEOR"))
@@ -379,6 +383,26 @@ class TestBuffettReal(unittest.TestCase):
         weak = bt.build_statements(bt.Company("WEAK", make_facts(op_margin=0.05, growth=0.02), sic="3714"), "2020-03-01")
         fw = bt.buffett_flags(weak, rec_ok)
         self.assertFalse(fw["wonderful"]) ; self.assertTrue(fw["broken"])
+
+
+class TestExperiments(unittest.TestCase):
+    def test_leverage_and_momentum(self):
+        self.assertAlmostEqual(bt.leverage_rets([0.02])[0], 1.5 * 0.02 - 0.5 * 0.04 / 12)
+        self.assertEqual(bt.leverage_rets([-0.9])[0], -1.0)          # nunca más de -100%
+        self.assertIsNone(bt.leverage_rets([None])[0])
+        n = len(pd.period_range("2012-01", "2026-10", freq="M"))
+        pb = make_prices({"UP": [100 * 1.02 ** i for i in range(n)], "FLAT": [50.0] * n})
+        m = pd.Period("2015-06", freq="M")
+        self.assertAlmostEqual(pb.momentum_12_1("UP", m), 1.02 ** 11 - 1, places=9)
+        self.assertAlmostEqual(pb.momentum_12_1("FLAT", m), 0.0)
+        self.assertAlmostEqual(pb.vol_12m("FLAT", m), 0.0)
+        self.assertIsNone(pb.momentum_12_1("UP", pd.Period("2012-06", freq="M")))
+        months = list(pd.period_range("2014-01", "2026-10", freq="M"))
+        self.assertEqual(bt.top_performers(pb, ["UP", "FLAT"], months, 1), ["UP"])
+        ex = bt.build_experiments(["UP"])
+        self.assertFalse(ex["x_mom20_sin_top10"]["filter"]({"ticker": "UP", "mom_12_1": 0.5}))
+        self.assertTrue(ex["x_mom20"]["filter"]({"ticker": "UP", "mom_12_1": 0.5}))
+        self.assertFalse(ex["x_mom20_sin_top4"]["filter"]({"ticker": "AAPL", "mom_12_1": 0.5}))
 
 
 class TestAlertWording(unittest.TestCase):
