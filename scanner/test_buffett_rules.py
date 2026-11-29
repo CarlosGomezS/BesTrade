@@ -171,6 +171,12 @@ class TestScannerBuffettIntegration(unittest.TestCase):
         self.assertNotIn("ENTRAR YA", msg + rep)
         self.assertIn("LISTA DE DESEOS", rep)
         self.assertIn("TESIS ROTA", rep)
+        many = [dict(r, ticker=f"T{i}", quality_score=80 + i) for i in range(12)]
+        with patch.object(bs, "get_fx_rate", return_value=1.0):
+            big = bs.build_buffett_alert(many, [])
+        self.assertEqual(big.count("NUEVA COMPRA"), 8)
+        self.assertIn("…y 4 más en la app", big)
+        self.assertIn("T11", big)   # las de mejor calidad primero
 
 
 if __name__ == "__main__":

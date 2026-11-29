@@ -749,8 +749,11 @@ def build_buffett_alert(new_buys: List[Dict[str, Any]], sells: List[Dict[str, An
             f"\n🔴 <b>VENDER si la tienes: {esc_html(r['name'])} ({esc_html(r['ticker'])})</b>\n"
             f"• Motivo: {esc_html(', '.join(r.get('buffett_thesis_reasons') or ['tesis rota']))}"
         )
-    for r in new_buys:
+    ranked = sorted(new_buys, key=brules.rank_key)
+    for r in ranked[:BUFFETT_MAX_POSITIONS]:
         lines.append(format_buffett_opp(r, f"\n🏰 <b>NUEVA COMPRA: {esc_html(r['name'])} ({esc_html(r['ticker'])})</b> · <i>{esc_html(r['region'])}</i>"))
+    if len(ranked) > BUFFETT_MAX_POSITIONS:
+        lines.append(f"\n<i>…y {len(ranked) - BUFFETT_MAX_POSITIONS} más en la app (elige como máximo {BUFFETT_MAX_POSITIONS} en total).</i>")
     bt = load_buffett_backtest()
     if bt.get("cagr_pct") is not None and bt.get("sp500_cagr_pct") is not None:
         c15 = f" (con 15 empresas: {bt['cagr_15_pct']}%)" if bt.get("cagr_15_pct") is not None else ""
