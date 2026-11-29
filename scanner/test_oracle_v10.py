@@ -563,6 +563,17 @@ class TestOracleV103(unittest.TestCase):
             self.assertEqual(c["piotroski_score"], 9)
             self.assertEqual(c["piotroski_max"], 9)
             self.assertTrue(c["oro_puro"])
+            # v11.5: campos nuevos publicados en el JSON que lee la app
+            self.assertEqual(c["eps_rev_status"], "STABLE")
+            self.assertIn(c["trend_status"], ("SOBRE_SMA50", "BAJO_SMA50", "SIN_DATOS"))
+            self.assertIsNotNone(c["rev_cagr_pct"])
+            # DCF re-anclado a la previsión real de ventas (9%) -> crecimiento supuesto <= 11% (ventas + 2 pp)
+            self.assertEqual(c["dcf"]["revenue_anchor_pct"], 9.0)
+            self.assertLessEqual(c["dcf"]["assumed_growth_pct"], 11.0)
+            self.assertIsNotNone(c["dcf"]["implied_growth_pct"])
+            self.assertIn("ventas", c["dcf"]["growth_source"])
+            hist_entries = json.loads(hist_path.read_text(encoding="utf-8"))["entries"]
+            self.assertEqual(hist_entries[0]["fundamentals_snapshot"]["scanner_version"], "v11.5-oraculo")
 
 
     # --- 7) PIOTROSKI CLÁSICO (ACTIVOS MEDIOS Y TOLERANCIA CERO A AUSENCIAS) ---

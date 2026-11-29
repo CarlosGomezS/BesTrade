@@ -952,7 +952,7 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
     record.pop("fcf_latest", None)
     record["sma50"] = round(sma50, 2) if sma50 else None
     record["trend_status"] = classify_trend_status(price, sma50)
-    apply_valuation_and_status(record, dcf)
+    apply_valuation_and_status(record, dcf, price)
     record["ai_check"] = None
     record["ai_verdict"] = None
     record["trap_risk_score"] = None
@@ -965,7 +965,7 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
         dcf_fwd = build_dcf(fwd_rev)
         if dcf_fwd is not None:
             record["dcf"] = dcf_fwd
-            apply_valuation_and_status(record, dcf_fwd)
+            apply_valuation_and_status(record, dcf_fwd, price)
 
     record["quality_valuation"] = classify_quality_valuation_quadrant(record)
     return record
@@ -978,9 +978,16 @@ def classify_trend_status(price: Optional[float], sma50: Optional[float]) -> str
     return "SOBRE_SMA50" if price >= sma50 else "BAJO_SMA50"
 
 
-def apply_valuation_and_status(record: Dict[str, Any], dcf: Optional[Dict[str, Any]]) -> None:
-    """Calcula descuento vs DCF, zonas de compra y estado (OPORTUNIDAD / VIGILAR / CALIDAD_CARA / DESCARTADA)."""
-    price = record["price"]
+def apply_valuation_and_status(
+    record: Dict[str, Any],
+    dcf: Optional[Dict[str, Any]],
+    price: Optional[float] = None,
+) -> None:
+    """Calcula descuento vs DCF, zonas de compra y estado (OPORTUNIDAD / VIGILAR / CALIDAD_CARA / DESCARTADA).
+
+    price: precio exacto sin redondear (si no se pasa, usa record["price"]).
+    """
+    price = price if (price is not None and price > 0) else record["price"]
     drawdown_52w = record.get("drawdown_52w_pct")
     p_fcf = record.get("p_fcf")
     profile = record.get("sector_profile")
