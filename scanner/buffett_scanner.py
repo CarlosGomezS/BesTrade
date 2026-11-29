@@ -485,6 +485,7 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
             if invested_capital > 0:
                 roic_list.append((nopat / invested_capital) * 100.0)
 
+    out["roic_years"] = [round(x, 2) for x in roic_list]   # más reciente primero (para el backtest Buffett)
     if roic_list:
         out["roic_pct"] = statistics.median(roic_list)
     else:

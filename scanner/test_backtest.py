@@ -276,6 +276,11 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(ev["split_factor"], 1.0)
         self.assertLess(ev["p_fcf"], 15)
         self.assertIsInstance(res["robust_variants"], list)
+        for bk in ("buffett_real", "buffett_sin_precio"):
+            self.assertIn(res["buffett"][bk]["verdict"]["code"], ("VALIDADA", "PROMETEDORA", "NO_VALIDADA"))
+            self.assertEqual(len(res["buffett"][bk]["equity"]), len(res["dates"]))
+        self.assertIn("CHEAP", [b["ticker"] for b in res["buffett"]["buffett_real"]["buys"]])
+        self.assertNotIn("FLAT", [b["ticker"] for b in res["buffett"]["buffett_real"]["buys"]])
 
 
 class TestScannerSizing(unittest.TestCase):
@@ -323,6 +328,50 @@ class TestScannerSizing(unittest.TestCase):
         self.assertEqual(normal["score_breakdown"]["roic"], 100)
         self.assertEqual(silly["score_breakdown"]["roic"], 56)
         self.assertLess(silly["quality_score"], normal["quality_score"])
+
+
+class TestBuffettReal(unittest.TestCase):
+    def _flags(self, wonderful=True, fair=True, broken=False, q=95):
+        return {"wonderful": wonderful, "fair": fair, "broken": broken, "quality": q, "disc": 5.0}
+
+    def test_buy_hold_and_sell_only_on_broken_thesis(self):
+        months = list(pd.period_range("2014-01", "2016-12", freq="M"))
+        n = len(months) + 40
+        prices = make_prices({"GOOD": [10 * 1.02 ** i for i in range(n)], "BAD": [10.0] * n, "SPY": [100.0] * n},
+                             start="2014-01", end=str(pd.period_range("2014-01", periods=n, freq="M")[-1]))
+        flags = {}
+        for i, m in enumerate(months):
+            flags[m] = {"GOOD": self._flags(fair=(i == 0)),          # solo barata el primer mes
+                        "BAD": self._flags(broken=(i >= 6))}          # su tesis se rompe en el mes 6
+        sim = bt.simulate_buffett(months, flags, prices, prices.adj["SPY"], [0.0] * len(months), cost_pct=0.0)
+        bought = [b["ticker"] for b in sim["buys"]]
+        self.assertEqual(sorted(bought), ["BAD", "GOOD"])
+        self.assertIn("GOOD", sim["final_holdings"])                  # se mantiene aunque ya no esté barata
+        self.assertEqual([x["ticker"] for x in sim["sells"]], ["BAD"])
+        self.assertEqual(sim["sells"][0]["reason"], "tesis rota")
+        st = bt.perf_stats(sim["rets"])
+        self.assertGreater(st["cagr_pct"], 0)
+
+    def test_no_buy_if_not_fair_price(self):
+        months = list(pd.period_range("2014-01", "2014-12", freq="M"))
+        prices = make_prices({"PRICY": [10.0] * 30, "SPY": [100.0] * 30}, start="2014-01", end="2016-06")
+        flags = {m: {"PRICY": self._flags(fair=False)} for m in months}
+        self.assertEqual(bt.simulate_buffett(months, flags, prices, prices.adj["SPY"], [0.0] * 12)["buys"], [])
+        self.assertEqual(len(bt.simulate_buffett(months, flags, prices, prices.adj["SPY"], [0.0] * 12,
+                                                 require_fair_price=False)["buys"]), 1)
+
+    def test_buffett_flags_rules(self):
+        comp = bt.Company("ACME", make_facts(op_margin=0.30, growth=0.08), sic="3714")
+        st = bt.build_statements(comp, "2020-03-01")
+        self.assertGreaterEqual(len(st["roic_years"]), 3)
+        rec_ok = {"passes_quality": True, "quality_score": 95, "discount_vs_base_pct": 10.0, "p_fcf": 30.0}
+        f = bt.buffett_flags(st, rec_ok)
+        self.assertTrue(f["wonderful"]) ; self.assertTrue(f["fair"]) ; self.assertFalse(f["broken"])
+        self.assertFalse(bt.buffett_flags(st, dict(rec_ok, discount_vs_base_pct=-20.0))["fair"])
+        self.assertTrue(bt.buffett_flags(st, dict(rec_ok, discount_vs_base_pct=-20.0, p_fcf=18.0))["fair"])
+        weak = bt.build_statements(bt.Company("WEAK", make_facts(op_margin=0.05, growth=0.02), sic="3714"), "2020-03-01")
+        fw = bt.buffett_flags(weak, rec_ok)
+        self.assertFalse(fw["wonderful"]) ; self.assertTrue(fw["broken"])
 
 
 class TestAlertWording(unittest.TestCase):

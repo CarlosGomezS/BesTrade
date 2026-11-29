@@ -101,6 +101,238 @@ PORTFOLIOS: Dict[str, Dict[str, Any]] = {
                             and r.get("p_fcf") is not None and 0 < r["p_fcf"] <= 25 and r.get("trend_up")},
 }
 HALF_SPLIT = "2020-01"
+
+# =====================================================================================
+# "BUFFETT DE VERDAD" — reglas fijadas ANTES de ver resultados (29-nov-2026). No se retocan a posteriori.
+# =====================================================================================
+BUFFETT_RULES = {
+    "roic_min_each_year_pct": 15.0,      # ventaja duradera: ROIC >= 15% en cada uno de los últimos 3-4 años
+    "min_roic_years": 3,
+    "op_margin_min_pct": 15.0,
+    "margin_spread_max_pp": 10.0,        # márgenes estables (no cíclica)
+    "net_debt_ebitda_max": 2.0,
+    "rev_cagr_min_pct": 3.0,
+    "quality_min": 80,
+    "fair_price_p_fcf_max": 22.0,        # precio razonable: bajo el DCF base O P/FCF <= 22 (sin exigir caída)
+    "max_positions": 15,
+    "sell_roic_below_pct": 10.0,         # tesis rota (única causa de venta)
+    "sell_op_margin_below_pct": 10.0,
+    "sell_net_debt_ebitda_above": 3.0,
+    "rebuy_cooldown_months": 12,
+}
+BUFFETT_VALIDATION = {
+    "excess_vs_universe_min_pp": 2.0,
+    "excess_vs_sp500_min_pp": 1.0,
+    "t_min": 2.0,
+    "half_t_min": 1.0,
+    "max_dd_worse_than_sp500_max_pp": 12.0,
+    "min_buys": 40,
+    "hit_rate_36m_min_pct": 52.0,
+}
+
+
+def buffett_flags(state: Dict[str, Any], rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Calcula si una empresa es 'negocio maravilloso', si está a 'precio razonable' y si su tesis está rota."""
+    R = BUFFETT_RULES
+    stm = state.get("stm") or {}
+    roics = [x for x in (state.get("roic_years") or []) if x is not None]
+    opm = state.get("operating_margin_pct")
+    nde = stm.get("net_debt_ebitda")
+    fcf_pos, fcf_tot = stm.get("fcf_years_pos") or 0, stm.get("fcf_years_total") or 0
+    fcf_last = stm.get("fcf_latest")
+    broken = (
+        (roics and roics[0] < R["sell_roic_below_pct"])
+        or (fcf_last is not None and fcf_last <= 0)
+        or (opm is not None and opm < R["sell_op_margin_below_pct"])
+        or (nde is not None and nde > R["sell_net_debt_ebitda_above"])
+        or bool(stm.get("ebitda_negative"))
+    )
+    wonderful = (
+        state.get("sector_profile") != "financial"
+        and len(roics) >= R["min_roic_years"] and min(roics) >= R["roic_min_each_year_pct"]
+        and fcf_tot >= 3 and fcf_pos == fcf_tot
+        and opm is not None and opm >= R["op_margin_min_pct"]
+        and state.get("margin_spread_pp") is not None and state["margin_spread_pp"] <= R["margin_spread_max_pp"]
+        and (nde is None or nde <= R["net_debt_ebitda_max"])
+        and not stm.get("ebitda_negative")
+        and stm.get("rev_cagr_pct") is not None and stm["rev_cagr_pct"] >= R["rev_cagr_min_pct"]
+        and rec is not None and rec.get("passes_quality") and (rec.get("quality_score") or 0) >= R["quality_min"]
+    )
+    fair = False
+    if rec is not None:
+        disc = rec.get("discount_vs_base_pct")
+        pf = rec.get("p_fcf")
+        fair = (disc is not None and disc >= 0) or (pf is not None and 0 < pf <= R["fair_price_p_fcf_max"])
+    return {
+        "wonderful": bool(wonderful),
+        "fair": bool(fair),
+        "broken": bool(broken),
+        "quality": (rec or {}).get("quality_score") or 0,
+        "disc": (rec or {}).get("discount_vs_base_pct"),
+    }
+
+
+def simulate_buffett(
+    months: List[pd.Period],
+    flags_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]],
+    prices: "PriceBook",
+    spy: Optional[pd.Series],
+    ew_rets: List[Optional[float]],
+    require_fair_price: bool = True,
+    cost_pct: float = BT_COST_PCT,
+) -> Dict[str, Any]:
+    """Comprar y mantener: hasta 15 negocios maravillosos; solo se vende si la tesis se rompe.
+
+    El dinero sin invertir está en el S&P 500. Sin reequilibrios: las ganadoras crecen solas.
+    """
+    R = BUFFETT_RULES
+    cost = cost_pct / 100.0
+    positions: Dict[str, Dict[str, Any]] = {}
+    cash = 1.0
+    last_sold: Dict[str, int] = {}
+    rets: List[float] = []
+    n_pos: List[int] = []
+    buys: List[Dict[str, Any]] = []
+    sells: List[Dict[str, Any]] = []
+
+    def spy_ret(m0: pd.Period, m1: pd.Period) -> float:
+        if spy is None:
+            return 0.0
+        a, b = spy.get(m0), spy.get(m1)
+        if a is None or b is None or pd.isna(a) or pd.isna(b) or a <= 0:
+            return 0.0
+        return float(b) / float(a) - 1.0
+
+    for i in range(len(months) - 1):
+        m, m1 = months[i], months[i + 1]
+        flags = flags_by_month.get(m, {})
+        v0 = cash + sum(p["value"] for p in positions.values())
+
+        # 1) Ventas solo por tesis rota (o si la empresa deja de presentar cuentas 3 meses seguidos)
+        for t in list(positions):
+            f = flags.get(t)
+            pos = positions[t]
+            if f is None:
+                pos["missing"] += 1
+                if pos["missing"] < 3:
+                    continue
+                reason = "sin cuentas recientes"
+            elif f["broken"]:
+                reason = "tesis rota"
+            else:
+                pos["missing"] = 0
+                continue
+            cash += pos["value"] * (1.0 - cost)
+            sells.append({"month": str(m), "ticker": t, "held_months": i - pos["entry_i"], "reason": reason,
+                          "gain_pct": round((pos["value"] / pos["cost_basis"] - 1.0) * 100.0, 1)})
+            last_sold[t] = i
+            del positions[t]
+
+        # 2) Compras si hay hueco
+        slots = R["max_positions"] - len(positions)
+        if slots > 0:
+            cands = [
+                (t, f) for t, f in flags.items()
+                if f["wonderful"] and (f["fair"] or not require_fair_price) and not f["broken"]
+                and t not in positions and (i - last_sold.get(t, -999)) >= R["rebuy_cooldown_months"]
+                and prices.adj_price(t, m) is not None
+            ]
+            cands.sort(key=lambda x: (-x[1]["quality"], -(x[1]["disc"] if x[1]["disc"] is not None else -99)))
+            target = v0 / R["max_positions"]
+            for t, f in cands[:slots]:
+                amt = min(target, cash)
+                if amt < target * 0.5:
+                    break
+                cash -= amt
+                positions[t] = {"value": amt * (1.0 - cost), "cost_basis": amt, "entry_i": i, "missing": 0}
+                buys.append({"month": str(m), "ticker": t, "i": i})
+
+        # 3) Rentabilidad del mes
+        cash *= 1.0 + spy_ret(m, m1)
+        for t, pos in positions.items():
+            r = prices.ret(t, m, m1)
+            pos["value"] *= 1.0 + (r if r is not None else 0.0)
+        v1 = cash + sum(p["value"] for p in positions.values())
+        rets.append(v1 / v0 - 1.0 if v0 > 0 else 0.0)
+        n_pos.append(len(positions))
+
+    # Estudio de cada compra a 12 y 36 meses (vs universo y S&P 500)
+    ev = {"n": len(buys)}
+    for h in (12, 36):
+        xs_uni, xs_spy, raw = [], [], []
+        for b in buys:
+            i = b["i"]
+            if i + h >= len(months):
+                continue
+            r = prices.ret(b["ticker"], months[i], months[i + h])
+            if r is None:
+                continue
+            uni_c, ok = 1.0, True
+            for j in range(i, i + h):
+                if ew_rets[j] is None:
+                    ok = False
+                    break
+                uni_c *= 1.0 + ew_rets[j]
+            sr = None
+            if spy is not None:
+                a, bb = spy.get(months[i]), spy.get(months[i + h])
+                if a is not None and bb is not None and not pd.isna(a) and not pd.isna(bb) and a > 0:
+                    sr = float(bb) / float(a) - 1.0
+            raw.append(r)
+            if ok:
+                xs_uni.append(r - (uni_c - 1.0))
+            if sr is not None:
+                xs_spy.append(r - sr)
+        ev[f"n_{h}m"] = len(raw)
+        ev[f"avg_return_{h}m_pct"] = round(statistics.mean(raw) * 100, 1) if raw else None
+        ev[f"hit_rate_vs_universe_{h}m_pct"] = round(sum(1 for x in xs_uni if x > 0) / len(xs_uni) * 100, 1) if xs_uni else None
+        ev[f"hit_rate_vs_sp500_{h}m_pct"] = round(sum(1 for x in xs_spy if x > 0) / len(xs_spy) * 100, 1) if xs_spy else None
+        ev[f"median_excess_{h}m_vs_universe_pct"] = round(statistics.median(xs_uni) * 100, 1) if xs_uni else None
+        ev[f"loss_rate_{h}m_pct"] = round(sum(1 for x in raw if x < 0) / len(raw) * 100, 1) if raw else None
+    return {
+        "rets": rets,
+        "avg_positions": round(statistics.mean(n_pos), 1) if n_pos else 0,
+        "buys": [{k: v for k, v in b.items() if k != "i"} for b in buys],
+        "sells": sells,
+        "final_holdings": sorted(positions.keys()),
+        "events": ev,
+    }
+
+
+def decide_buffett_verdict(st: Dict[str, Any], spy_stats: Dict[str, Any]) -> Dict[str, Any]:
+    V = BUFFETT_VALIDATION
+    ev = st["events"]
+    checks = {
+        "gana_universo": (st["excess_vs_universe_pct_year"] or -99) >= V["excess_vs_universe_min_pp"],
+        "gana_sp500": (st["excess_vs_sp500_pct_year"] or -99) >= V["excess_vs_sp500_min_pp"],
+        "ventaja_solida": (st["excess_vs_universe_t"] or -99) >= V["t_min"],
+        "gana_2014_2019": (st["first_half"]["excess_vs_universe_pct_year"] or -99) > 0 and (st["first_half"]["t"] or -99) >= V["half_t_min"],
+        "gana_2020_2026": (st["second_half"]["excess_vs_universe_pct_year"] or -99) > 0 and (st["second_half"]["t"] or -99) >= V["half_t_min"],
+        "caida_aceptable": (
+            st["stats"]["max_dd_pct"] is not None and spy_stats.get("max_dd_pct") is not None
+            and st["stats"]["max_dd_pct"] >= spy_stats["max_dd_pct"] - V["max_dd_worse_than_sp500_max_pp"]
+        ),
+        "compras_suficientes": (ev.get("n") or 0) >= V["min_buys"],
+        "acierta_36m": (ev.get("hit_rate_vs_universe_36m_pct") or 0) >= V["hit_rate_36m_min_pct"],
+    }
+    labels = {
+        "gana_universo": "Gana al mismo universo a partes iguales por ≥2 puntos/año",
+        "gana_sp500": "Gana al S&P 500 por ≥1 punto/año",
+        "ventaja_solida": "Ventaja estadísticamente sólida (t ≥ 2)",
+        "gana_2014_2019": "Gana en 2014-2019 (t ≥ 1)",
+        "gana_2020_2026": "Gana en 2020-2026 (t ≥ 1)",
+        "caida_aceptable": "Su peor caída no es mucho peor que la del S&P 500",
+        "compras_suficientes": "Al menos 40 compras para poder juzgar",
+        "acierta_36m": "Más de la mitad de las compras baten al universo a 3 años",
+    }
+    reasons = [("✅ " if ok else "❌ ") + labels[k] for k, ok in checks.items()]
+    if all(checks.values()):
+        code, label = "VALIDADA", "Buffett de verdad: validado por la historia"
+    elif checks["gana_universo"] and checks["gana_2014_2019"] and checks["gana_2020_2026"]:
+        code, label = "PROMETEDORA", "Buffett de verdad: prometedor (no concluyente)"
+    else:
+        code, label = "NO_VALIDADA", "Buffett de verdad: la historia no demuestra ventaja"
+    return {"code": code, "label": label, "checks": checks, "reasons": reasons}
 BENCH_SYMBOLS = {"sp500": "SPY", "msci_world": "URTH"}
 
 # --- Etiquetas US-GAAP (por orden de prioridad) ---
@@ -389,6 +621,7 @@ def build_statements(comp: Company, as_of: str) -> Optional[Dict[str, Any]]:
         if o is not None and r and r > 0:
             margins.append(o / r * 100.0)
     cyclical = False
+    margin_spread = (max(margins) - min(margins)) if len(margins) >= 2 else None
     if len(margins) >= 3:
         spread = max(margins) - min(margins)
         avg_m = sum(margins) / len(margins)
@@ -411,6 +644,8 @@ def build_statements(comp: Company, as_of: str) -> Optional[Dict[str, Any]]:
         "shares": shares0,
         "shares_filed": shares_filed or as_of,
         "is_cyclical_risk": cyclical,
+        "margin_spread_pp": margin_spread,
+        "roic_years": list(stm.get("roic_years") or []),
         "sector": comp.sector,
         "industry": comp.industry,
         "sector_profile": comp.profile,
@@ -768,6 +1003,7 @@ def run_backtest(
     sel_by_month: Dict[str, Dict[pd.Period, set]] = {k: {} for k in PORTFOLIOS}
     detail_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
     tier_counts: Dict[str, int] = {}
+    buffett_flags_by_month: Dict[pd.Period, Dict[str, Dict[str, Any]]] = {}
 
     def bench_ret(series: Optional[pd.Series], m0: pd.Period, m1: pd.Period) -> Optional[float]:
         if series is None:
@@ -781,6 +1017,7 @@ def run_backtest(
         m, m_next = months[i], months[i + 1]
         as_of = m.to_timestamp(how="end").strftime("%Y-%m-%d")
         recs: List[Dict[str, Any]] = []
+        bflags: Dict[str, Dict[str, Any]] = {}
         for t, comp in companies.items():
             if not prices.has(t):
                 continue
@@ -800,6 +1037,9 @@ def run_backtest(
             rec = evaluate_company_month(comp, state, prices, m, dcf_cache)
             if rec is not None:
                 recs.append(rec)
+            if prices.price(t, m) is not None:
+                bflags[t] = buffett_flags(state, rec)
+        buffett_flags_by_month[m] = bflags
 
         # Universo a partes iguales (mismo sesgo de supervivencia que la estrategia)
         uni = [prices.ret(r["ticker"], m, m_next) for r in recs]
@@ -969,8 +1209,37 @@ def run_backtest(
             "equity": curve(rets_k),
         }
 
+    buffett: Dict[str, Any] = {"rules": BUFFETT_RULES, "validation": BUFFETT_VALIDATION, "registered": "2026-11-29"}
+    for bkey, need_price, blabel in (
+        ("buffett_real", True, "Buffett de verdad: negocios maravillosos a precio razonable, comprar y mantener"),
+        ("buffett_sin_precio", False, "Diagnóstico: los mismos negocios a cualquier precio"),
+    ):
+        sim = simulate_buffett(months, buffett_flags_by_month, prices, bench.get("sp500"), ew_rets, require_fair_price=need_price, cost_pct=cost_pct)
+        br = sim["rets"]
+        ex_u, t_u = excess_tstat(br, ew_rets)
+        ex_s, t_s = excess_tstat(br, bench_rets.get("sp500") or [])
+        h1 = excess_tstat(br[:half_idx], ew_rets[:half_idx])
+        h2 = excess_tstat(br[half_idx:], ew_rets[half_idx:])
+        entry = {
+            "label": blabel,
+            "stats": perf_stats(br),
+            "avg_positions": sim["avg_positions"],
+            "excess_vs_universe_pct_year": ex_u, "excess_vs_universe_t": t_u,
+            "excess_vs_sp500_pct_year": ex_s, "excess_vs_sp500_t": t_s,
+            "first_half": {"excess_vs_universe_pct_year": h1[0], "t": h1[1]},
+            "second_half": {"excess_vs_universe_pct_year": h2[0], "t": h2[1]},
+            "events": sim["events"],
+            "buys": sim["buys"],
+            "sells": sim["sells"],
+            "final_holdings": sim["final_holdings"],
+            "equity": curve(br),
+        }
+        entry["verdict"] = decide_buffett_verdict(entry, benchmarks["sp500"]["stats"])
+        buffett[bkey] = entry
+
     recent_events.sort(key=lambda e: e["month"], reverse=True)
     res = {
+        "buffett": buffett,
         "strategies": strategies,
         "benchmarks": benchmarks,
         "events": events,
@@ -1096,6 +1365,11 @@ def main() -> None:
     print(f"💾 {OUT_BACKTEST_JSON} | Veredicto: {v['code']} | Fuertes CAGR {s['cagr_pct']}% vs S&P {b['cagr_pct']}% vs universo {u['cagr_pct']}%")
     for r in v["reasons"]:
         print("   " + r)
+    for bk in ("buffett_real", "buffett_sin_precio"):
+        bb = payload["buffett"][bk]
+        print(f"🎩 {bk}: {bb['verdict']['code']} | CAGR {bb['stats']['cagr_pct']}% | vs universo {bb['excess_vs_universe_pct_year']} (t={bb['excess_vs_universe_t']}) | compras {bb['events']['n']}")
+        for r in bb["verdict"]["reasons"]:
+            print("     " + r)
     print(f"⏱️ {round(time.time() - t0)}s")
 
 
