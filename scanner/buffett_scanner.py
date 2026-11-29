@@ -1,4 +1,4 @@
-"""Radar Cocodrilo Pro v11.5 — Gestor Patrimonial EUR (Warren Buffett & Charlie Munger).
+"""Radar Cocodrilo Pro v11.6 — Gestor Patrimonial EUR (Warren Buffett & Charlie Munger).
 
 Novedades v9:
 - Owner Earnings reales: descuenta Stock-Based Compensation (SBC) del FCF para evitar trampas en tech.
@@ -62,8 +62,9 @@ URGENT_ONLY = os.environ.get("URGENT_ONLY", "false").strip().lower() == "true"
 URGENT_DOUBLE_PING = os.environ.get("URGENT_DOUBLE_PING", "true").strip().lower() == "true"
 ALERT_COOLDOWN_DAYS = float(os.environ.get("ALERT_COOLDOWN_DAYS", "7"))
 ALERT_RETRIGGER_DROP_PCT = float(os.environ.get("ALERT_RETRIGGER_DROP_PCT", "5.0"))
-SCANNER_VERSION = "v11.5-oraculo"
+SCANNER_VERSION = "v11.6-oraculo"
 ROIC_OPERATING_CASH_PCT_SALES = 0.02  # Caja operativa necesaria (Damodaran): 2% de las ventas
+ROIC_CREDIBLE_MAX_PCT = 100.0         # Por encima, el ROIC se considera efecto contable y puntúa como "medio"
 _RAW_BUDGET_ENV = (os.environ.get("DEFAULT_TRADE_BUDGET_EUR") or os.environ.get("CASH_POT_EUR") or "").strip()
 try:
     DEFAULT_TRADE_BUDGET_EUR: Optional[float] = float(_RAW_BUDGET_ENV) if (_RAW_BUDGET_ENV and float(_RAW_BUDGET_ENV) > 0) else None
@@ -508,6 +509,57 @@ def compute_roic_and_statements(t: yf.Ticker, info: Dict[str, Any]) -> Dict[str,
     return out
 
 
+# Prima de riesgo país (puntos que se SUMAN al 10% de rentabilidad exigida en el DCF).
+# Se usa el país de la sede y también la divisa en la que reporta (p. ej. PDD dice "Irlanda" pero reporta en CNY).
+COUNTRY_RISK_PREMIUM_PCT: Dict[str, float] = {
+    "China": 3.0, "Hong Kong": 3.0, "Macau": 3.0, "Russia": 6.0, "Argentina": 4.0, "Turkey": 4.0,
+    "Egypt": 4.0, "Nigeria": 4.0, "Kazakhstan": 3.0, "Brazil": 2.5, "Colombia": 2.5, "South Africa": 2.5,
+    "Vietnam": 2.5, "Peru": 2.0, "Indonesia": 2.0, "Philippines": 2.0, "Mexico": 1.5, "India": 1.5,
+    "Thailand": 1.5, "Greece": 1.5, "Uruguay": 1.5, "Panama": 1.5, "Chile": 1.0, "Taiwan": 1.0,
+    "South Korea": 1.0, "Poland": 1.0, "Hungary": 1.5, "Israel": 1.0,
+}
+CURRENCY_RISK_PREMIUM_PCT: Dict[str, float] = {
+    "CNY": 3.0, "HKD": 3.0, "RUB": 6.0, "ARS": 4.0, "TRY": 4.0, "EGP": 4.0, "NGN": 4.0, "KZT": 3.0,
+    "BRL": 2.5, "COP": 2.5, "ZAR": 2.5, "VND": 2.5, "PEN": 2.0, "IDR": 2.0, "PHP": 2.0, "MXN": 1.5,
+    "INR": 1.5, "THB": 1.5, "HUF": 1.5, "CLP": 1.0, "TWD": 1.0, "KRW": 1.0, "PLN": 1.0, "ILS": 1.0,
+}
+BASE_DISCOUNT_PCT = 10.0
+
+# Peso máximo recomendado por idea (% de tu patrimonio invertido TOTAL), antes de aplicar el veredicto del backtest
+MAX_POSITION_PCT_BY_TIER: Dict[str, float] = {
+    "ORO_PURO": 4.0, "ENTRADA_YA": 3.0, "GANGA": 2.0, "MUY_BUENA": 1.0, "BUENA": 0.0,
+}
+# Multiplicador según el veredicto de la prueba histórica (data/backtest.json)
+BACKTEST_SIZE_FACTOR: Dict[str, float] = {
+    "VALIDADA": 1.0, "PROMETEDORA": 0.5, "PENDIENTE": 0.33, "NO_VALIDADA": 0.0,
+}
+MAX_SATELLITE_PCT = 20.0   # Todo lo que sigas de la app, junto, no debería pasar del 20% de tu patrimonio invertido
+MAX_SECTOR_PCT_OF_SATELLITE = 35.0
+
+
+def country_risk_premium_pct(country: Optional[str], financial_currency: Optional[str]) -> float:
+    c = COUNTRY_RISK_PREMIUM_PCT.get((country or "").strip(), 0.0)
+    f = CURRENCY_RISK_PREMIUM_PCT.get((financial_currency or "").strip().upper(), 0.0)
+    return max(c, f)
+
+
+def load_backtest_verdict(path: Optional[Path] = None) -> str:
+    """Lee el veredicto de la prueba histórica. Sin prueba válida -> PENDIENTE (tamaños reducidos)."""
+    target = path or (DATA_DIR / "backtest.json")
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        code = str(((raw.get("verdict") or {}).get("code")) or "").upper()
+        return code if code in BACKTEST_SIZE_FACTOR else "PENDIENTE"
+    except Exception:
+        return "PENDIENTE"
+
+
+def recommended_position_pct(rec: Dict[str, Any], verdict: str) -> float:
+    tier_key = "ORO_PURO" if rec.get("oro_puro") else (rec.get("opportunity_tier") or "")
+    base = MAX_POSITION_PCT_BY_TIER.get(tier_key, 0.0)
+    return round(base * BACKTEST_SIZE_FACTOR.get(verdict, 0.33), 2)
+
+
 DCF_MAX_GROWTH_PCT = 12.0          # Techo global de crecimiento años 1-5
 DCF_MIN_GROWTH_PCT = -6.0          # Si el negocio encoge, se proyecta encogiendo (sin suelo regalado del +2%)
 DCF_REVENUE_SPREAD_PP = 2.0        # El FCF no puede crecer más de ventas + 2 pp (mejora de márgenes razonable)
@@ -627,6 +679,7 @@ def compute_conservative_dcf(
         "net_cash_per_share": round(net_cash_ps, 2),
         "assumed_growth_pct": round(g1_base, 1),
         "growth_source": growth_source,
+        "discount_rate_pct": round(discount_pct, 1),
         "revenue_anchor_pct": round(revenue_anchor_pct, 1) if revenue_anchor_pct is not None else None,
         "implied_growth_pct": implied_g,
         "intrinsic_bear": round(intrinsic_bear, 2) if intrinsic_bear is not None else None,
@@ -667,6 +720,9 @@ def score_company(data: Dict[str, Any]) -> Dict[str, Any]:
                 hard_fails.append(f"Rentabilidad capital baja ({roic:.1f}%)")
             elif roic >= 14:
                 strengths.append(f"Alta rentabilidad sobre capital ({roic:.1f}%)")
+        elif roic > ROIC_CREDIBLE_MAX_PCT:
+            # ROIC > 100%: casi siempre es un efecto contable (patrimonio diminuto por recompras), no una ventaja real
+            add("roic", 14, 25)
         else:
             pts = 25 if roic >= 18 else 20 if roic >= 14 else 14 if roic >= 10 else 6 if roic >= 6 else 0
             add("roic", pts, 25)
@@ -880,6 +936,14 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
     # Ancla de ventas provisional: CAGR anual de ingresos; se sustituye por la previsión futura si existe (más abajo)
     rev_anchor = stm["rev_cagr_pct"] if stm["rev_cagr_pct"] is not None else ((rev_g * 100.0) if rev_g is not None else None)
 
+    country = info.get("country") or ""
+    risk_premium = country_risk_premium_pct(country, fin_currency)
+    discount_rate = BASE_DISCOUNT_PCT + risk_premium
+    if risk_premium > 0:
+        data_warnings.append(
+            f"Riesgo país ({country or fin_currency}): se exige {discount_rate:.1f}% anual en el DCF (+{risk_premium:g} pp)"
+        )
+
     def build_dcf(anchor_pct: Optional[float]) -> Optional[Dict[str, Any]]:
         if profile == "financial":
             return None
@@ -889,7 +953,7 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
             net_cash=net_cash_conv,
             hist_growth_pct=hist_g,
             revenue_anchor_pct=anchor_pct,
-            discount_pct=10.0,
+            discount_pct=discount_rate,
             margin_safety_pct=MARGIN_OF_SAFETY_PCT,
             price=price,
         )
@@ -905,6 +969,8 @@ def analyze_ticker(ticker: str) -> Optional[Dict[str, Any]]:
         "ticker": ticker,
         "name": name,
         "region": region,
+        "country": country or None,
+        "risk_premium_pct": risk_premium,
         "currency": currency,
         "financial_currency": fin_currency,
         "fx_rate_applied": round(fx_fin_to_trade, 4) if fx_ok else None,
@@ -1712,6 +1778,20 @@ def compute_conviction_score(rec: Dict[str, Any]) -> float:
     return round(score, 1)
 
 
+def enforce_official_verification(rec: Dict[str, Any], tier: Optional[str]) -> Optional[str]:
+    """ENTRAR YA y GANGA exigen cuentas oficiales verificadas (SEC MATCH/ACEPTABLE).
+
+    Empresas sin verificación posible (fuera de EE. UU.) o no verificadas se quedan como máximo en MUY_BUENA.
+    """
+    if tier in ("ENTRADA_YA", "GANGA") and rec.get("sec_verified") is not True:
+        note = "Sin verificación oficial de cuentas (SEC): señal limitada a MUY BUENA"
+        warns = rec.get("oracle_flags") or []
+        if note not in warns:
+            rec["oracle_flags"] = warns + [note]
+        return "MUY_BUENA"
+    return tier
+
+
 def classify_opportunity_tier(rec: Dict[str, Any]) -> Optional[str]:
     if rec.get("status") != "OPORTUNIDAD":
         return None
@@ -1828,6 +1908,20 @@ def format_detailed_opp(r: Dict[str, Any], header_line: str) -> str:
             f"• 🎯 <b>Salida (TP):</b> 50% en <b>{plan['exit1']:.2f} €</b> (+{plan['exit1_pct']:.0f}%) | "
             f"Total en <b>{plan['exit2']:.2f} €</b> (+{plan['exit2_pct']:.0f}%) | {sl_txt}"
         )
+    if r.get("max_position_pct") is not None:
+        verdict_lbl = {
+            "VALIDADA": "prueba histórica superada",
+            "PROMETEDORA": "prueba histórica prometedora: tamaño a la mitad",
+            "PENDIENTE": "prueba histórica pendiente: tamaño reducido",
+            "NO_VALIDADA": "la prueba histórica NO valida la estrategia: solo seguimiento",
+        }.get(r.get("backtest_verdict") or "PENDIENTE", "")
+        if r["max_position_pct"] > 0:
+            block.append(
+                f"• ⚖️ <b>Peso máximo:</b> {r['max_position_pct']:g}% de tu patrimonio invertido ({verdict_lbl}). "
+                f"Todo lo de la app junto ≤ {MAX_SATELLITE_PCT:g}%."
+            )
+        else:
+            block.append(f"• ⚖️ <b>Peso máximo:</b> 0% — solo vigilar ({verdict_lbl or 'señal débil'}).")
     if r.get("earnings_days") is not None and r["earnings_days"] <= 10:
         block.append(f"• 📅 <b>OJO RESULTADOS:</b> presenta en <b>{r['earnings_days']} días</b> ({r['earnings_date']}) — prudencia antes de entrar fuerte.")
     if r.get("strengths"):
@@ -1879,7 +1973,7 @@ def build_urgent_telegram_alert(entradas_ya: List[Dict[str, Any]], gap_pts: Opti
     now_str = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     lines = [
         "🚨🔥🚨 <b>ALERTA MÁXIMA: ENTRAR YA</b> 🚨🔥🚨",
-        f"<i>{now_str} · Oportunidad extrema detectada por Radar Cocodrilo v11.5</i>",
+        f"<i>{now_str} · Oportunidad extrema detectada por Radar Cocodrilo v11.6</i>",
     ]
     if gap_pts is not None and gap_pts >= 12:
         lines.append(f"⚡ <b>MUY DESPLAZADA DEL RESTO:</b> saca <b>+{gap_pts:.0f} pts</b> de ventaja al siguiente valor.")
@@ -1906,7 +2000,7 @@ def build_telegram_report(
 
     if UNIVERSE_MODE == "custom":
         lines = [
-            f"🔎 <b>ANÁLISIS EXPRÉS COCODRILO v11.5 — {date_str}</b>",
+            f"🔎 <b>ANÁLISIS EXPRÉS COCODRILO v11.6 — {date_str}</b>",
             f"<i>Empresas analizadas: {len(results)}/{total_scanned}</i>",
         ]
         for r in results[:10]:
@@ -1933,7 +2027,7 @@ def build_telegram_report(
     ya_txt = f"🚨 {len(entradas_ya)} ENTRAR YA · " if entradas_ya else ""
     tier_summary = f"{ya_txt}🏆 {len(gangas)} Ganga · 🥇 {len(muy_buenas)} Muy buenas · 🥈 {len(buenas)} Buenas · 🟡 {len(watch)} Vigilar"
     lines = [
-        f"🐊 <b>RADAR COCODRILO PRO v11.5 — {date_str}</b>",
+        f"🐊 <b>RADAR COCODRILO PRO v11.6 — {date_str}</b>",
         f"<i>{esc_html(UNIVERSE_MODE.upper())} · {len(results)} analizadas (de {total_scanned}) · {tier_summary}</i>",
     ]
     if market_ctx and (market_ctx.get("vix") is not None or market_ctx.get("us10y_pct") is not None):
@@ -2850,7 +2944,7 @@ def main() -> None:
     t0 = time.time()
 
     if MERGE_DIR:
-        print(f"🧩 Cocodrilo Pro v11.5 — Fusionando bloques de {MERGE_DIR} (modo {UNIVERSE_MODE})")
+        print(f"🧩 Cocodrilo Pro v11.6 — Fusionando bloques de {MERGE_DIR} (modo {UNIVERSE_MODE})")
         results, total_scanned, failed, shard_elapsed = load_merged_shards(Path(MERGE_DIR))
         elapsed_total = max(shard_elapsed, round(time.time() - t0))
     else:
@@ -2864,7 +2958,7 @@ def main() -> None:
         if SHARD_TOTAL > 1:
             tickers = [sym for idx, sym in enumerate(all_tickers) if idx % SHARD_TOTAL == SHARD_INDEX]
             print(
-                f"🐊 Cocodrilo Pro v11.5 | Modo: {UNIVERSE_MODE} | Shard {SHARD_INDEX + 1}/{SHARD_TOTAL} "
+                f"🐊 Cocodrilo Pro v11.6 | Modo: {UNIVERSE_MODE} | Shard {SHARD_INDEX + 1}/{SHARD_TOTAL} "
                 f"| Empresas: {len(tickers)} (total universo: {len(all_tickers)})"
             )
             results, failed = run_scan_batch(tickers)
@@ -2887,7 +2981,7 @@ def main() -> None:
                 raise RuntimeError(f"Shard {SHARD_INDEX} devolvió 0 empresas válidas.")
             return
 
-        print(f"🐊 Escáner Cocodrilo Pro v11.5 | Modo: {UNIVERSE_MODE} | Empresas: {len(all_tickers)} | Hilos: {MAX_WORKERS}")
+        print(f"🐊 Escáner Cocodrilo Pro v11.6 | Modo: {UNIVERSE_MODE} | Empresas: {len(all_tickers)} | Hilos: {MAX_WORKERS}")
         total_scanned = len(all_tickers)
         results, failed = run_scan_batch(all_tickers)
         elapsed_total = round(time.time() - t0)
@@ -2905,12 +2999,14 @@ def main() -> None:
 
     # Compras de directivos (Insider Buying) + Auditoría oficial SEC EDGAR en candidatas top
     insider_targets = results[:12] if UNIVERSE_MODE == "custom" else [r for r in results if r["status"] == "OPORTUNIDAD"][:15]
+    sec_targets = results[:12] if UNIVERSE_MODE == "custom" else [r for r in results if r["status"] == "OPORTUNIDAD"][:40]
     for r in insider_targets:
         buys, ins_status = check_insider_buying(r["ticker"])
         r["insider_buys_90d"] = buys
         r["insider_status"] = ins_status
         if buys and buys > 0:
             r["strengths"] = ([f"Directivos comprando acciones ({buys} op. 90d)"] + (r.get("strengths") or []))[:4]
+    for r in sec_targets:
         sec_info = verify_with_sec_edgar(r)
         r.update(sec_info)
         if sec_info.get("sec_verified") is False:
@@ -2956,9 +3052,11 @@ def main() -> None:
             time.sleep(2.5)
 
     tier_order = {"ENTRADA_YA": 0, "GANGA": 1, "MUY_BUENA": 2, "BUENA": 3, None: 9}
+    backtest_verdict = load_backtest_verdict()
     for r in results:
         r["conviction_score"] = compute_conviction_score(r)
         tier = classify_opportunity_tier(r)
+        tier = enforce_official_verification(r, tier)
         sec_fail_us = (r.get("region") == "EE. UU." and r.get("sec_verified") is not True)
         if tier == "ENTRADA_YA" and (
             r.get("sec_verified") is False
@@ -2971,6 +3069,8 @@ def main() -> None:
         r["opportunity_tier"] = tier
         r["oro_puro"] = is_oro_puro(r)
         r["quality_valuation"] = classify_quality_valuation_quadrant(r)
+        r["backtest_verdict"] = backtest_verdict
+        r["max_position_pct"] = recommended_position_pct(r, backtest_verdict)
 
     results.sort(
         key=lambda r: (

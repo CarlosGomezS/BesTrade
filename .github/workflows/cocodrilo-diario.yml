@@ -42,7 +42,7 @@ jobs:
         run: pip install --upgrade yfinance pandas google-auth requests
 
       - name: Ejecutar tests del Oráculo (obligatorio)
-        run: python -m unittest scanner/test_oracle_v10.py -v
+        run: python -m unittest scanner/test_oracle_v10.py scanner/test_backtest.py -v
 
       - name: Ejecutar escáner Cocodrilo
         env:

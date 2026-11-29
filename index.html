@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
-<title>Cocodrilo Pro v11.5 — Gestor Patrimonial EUR</title>
+<title>Cocodrilo Pro v11.6 — Gestor Patrimonial EUR</title>
 <style>
 :root{
   --bg:#000000;
@@ -555,6 +555,8 @@ input.finput:focus,select.finput:focus{border-color:var(--accent);box-shadow:0 0
 .notice{padding:11px 13px;border-radius:13px;font-size:12.5px;margin:9px 0;border:1px solid var(--line);background:var(--surface-solid);color:var(--text2)}
 .notice.good{background:rgba(34,197,94,.08);border-color:rgba(34,197,94,.26);color:#bbf7d0}
 .notice.warn{background:rgba(234,179,8,.08);border-color:rgba(234,179,8,.26);color:#fef08a}
+.bt-tbl td{padding:5px 4px;border-bottom:1px solid var(--line)}
+.bt-tbl tr:last-child td{border-bottom:none}
 .notice.bad{background:rgba(244,63,94,.08);border-color:rgba(244,63,94,.28);color:#fecdd3}
 .notice.info{background:rgba(59,130,246,.09);border-color:rgba(59,130,246,.28);color:#dbeafe}
 .oracle-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
@@ -1141,7 +1143,7 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
       <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></div>
       <div class="brand-txt">
         <h1>COCODRILO PRO</h1>
-        <small id="appSubtitle">ORÁCULO <span class="ver-tag">v11.5</span></small>
+        <small id="appSubtitle">ORÁCULO <span class="ver-tag">v11.6</span></small>
       </div>
     </div>
     <div class="appbar-right">
@@ -1156,6 +1158,7 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
 
   <!-- VIEW 1: RADAR -->
   <section class="view active" id="view-radar">
+    <div id="btBanner"></div>
     <div class="demo-bar" id="demoBar">
       <span><b>Vista previa:</b> lanza un escaneo o conecta tu repositorio en <b>Método</b>.</span>
       <button class="btn sm gold" id="goConfigBtn">Configurar</button>
@@ -1460,6 +1463,11 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
 
   <!-- VIEW 4: DIARIO DE ACIERTOS -->
   <section class="view" id="view-hist">
+    <div class="panel" id="backtestPanel">
+      <div class="eyebrow">¿Habría funcionado en el pasado? · Cuentas oficiales SEC desde 2014</div>
+      <h3 style="margin:4px 0 6px">🧪 Fiabilidad de la estrategia</h3>
+      <div id="backtestHost"><div class="empty" style="padding:14px">Cargando prueba histórica…</div></div>
+    </div>
     <div class="panel">
       <div class="eyebrow">Seguimiento prospectivo en EUR · Splits + Hitos exactos</div>
       <h3 style="margin:4px 0 6px">Diario de Aciertos</h3>
@@ -1726,6 +1734,7 @@ function detectDefaultDbRepo(mainRepo){
 
 let datasets = { daily: null, weekly: null, latest: null, manual: null };
 let historyData = null;
+let backtestData = null;
 let activeSource = localStorage.getItem(STORE.SOURCE) || 'daily';
 let payload = DEMO_PAYLOAD;
 let activeView = 'radar';
@@ -2876,6 +2885,145 @@ function secBadge(c){
   if(c.sec_verified === true) return '<span class="pill">✅ SEC</span>';
   if(c.sec_verified === false || c.sec_status === 'MISMATCH') return '<span class="pill red">🚨 SEC MISMATCH</span>';
   return '';
+}
+
+// ===================== FIABILIDAD (BACKTEST) =====================
+const BT_SIZE_FACTOR = { VALIDADA: 1.0, PROMETEDORA: 0.5, PENDIENTE: 0.33, NO_VALIDADA: 0.0 };
+const BT_BASE_POS = { ORO_PURO: 4, ENTRADA_YA: 3, GANGA: 2, MUY_BUENA: 1, BUENA: 0 };
+
+function btVerdictCode(){
+  const code = backtestData && backtestData.verdict ? String(backtestData.verdict.code || '').toUpperCase() : '';
+  return BT_SIZE_FACTOR.hasOwnProperty(code) ? code : 'PENDIENTE';
+}
+
+function btVerdictPill(code){
+  if(code === 'VALIDADA') return '<span class="pill">✅ VALIDADA</span>';
+  if(code === 'PROMETEDORA') return '<span class="pill gold">🟡 PROMETEDORA</span>';
+  if(code === 'NO_VALIDADA') return '<span class="pill red">⛔ NO VALIDADA</span>';
+  return '<span class="pill blue">⏳ PENDIENTE</span>';
+}
+
+function maxPositionPctFor(c){
+  if(c && c.max_position_pct !== undefined && c.max_position_pct !== null && c.backtest_verdict === btVerdictCode()) return Number(c.max_position_pct);
+  const key = c && c.oro_puro ? 'ORO_PURO' : (c && c.opportunity_tier) || '';
+  return Math.round((BT_BASE_POS[key] || 0) * BT_SIZE_FACTOR[btVerdictCode()] * 100) / 100;
+}
+
+function maxPositionNotice(c){
+  if(!c || c.status !== 'OPORTUNIDAD') return '';
+  const pct = maxPositionPctFor(c);
+  const code = btVerdictCode();
+  const why = code === 'VALIDADA' ? 'estrategia validada con 10 años de historia'
+    : code === 'PROMETEDORA' ? 'prueba histórica prometedora: tamaño a la mitad'
+    : code === 'NO_VALIDADA' ? 'la prueba histórica NO demuestra ventaja'
+    : 'prueba histórica pendiente: tamaño reducido';
+  if(pct <= 0){
+    return `<div class="notice warn" style="margin:10px 0 0">⚖️ <b>Peso máximo: 0%</b> — solo vigilar (${why}).</div>`;
+  }
+  return `<div class="notice ${code === 'VALIDADA' ? 'good' : 'warn'}" style="margin:10px 0 0">⚖️ <b>Peso máximo: ${pct}% de tu patrimonio invertido</b> en esta idea (${why}).<br><small>Todo lo que sigas de la app, junto, ≤ 20% · Máx. 35% de eso en un mismo sector · Nunca dinero que necesites en 5 años.</small></div>`;
+}
+
+function renderBacktestBanner(){
+  const host = $('btBanner');
+  if(!host) return;
+  const code = btVerdictCode();
+  const anyOpp = (payload && Array.isArray(payload.companies)) ? payload.companies.some(c => c.status === 'OPORTUNIDAD') : false;
+  if(!anyOpp && code !== 'NO_VALIDADA'){ host.innerHTML = ''; return; }
+  const txt = code === 'VALIDADA' ? 'Estrategia validada con datos históricos. Respeta los pesos máximos.'
+    : code === 'PROMETEDORA' ? 'Prueba histórica prometedora pero no concluyente: pesos a la mitad.'
+    : code === 'NO_VALIDADA' ? 'La prueba histórica NO demuestra ventaja: usa las señales solo como ideas a estudiar.'
+    : 'Prueba histórica en curso: pesos reducidos hasta tener el resultado.';
+  const cls = code === 'VALIDADA' ? 'good' : code === 'NO_VALIDADA' ? 'bad' : 'warn';
+  host.innerHTML = `<div class="notice ${cls}" style="margin:0 0 10px;cursor:pointer" id="btBannerBox">🧪 <b>Fiabilidad:</b> ${btVerdictPill(code)} ${txt} <u>Ver detalle</u></div>`;
+  const box = $('btBannerBox');
+  if(box) box.onclick = () => switchView('hist');
+}
+
+function btFmtPct(v, plus = true){
+  if(v === null || v === undefined || !Number.isFinite(Number(v))) return '—';
+  const n = Number(v);
+  return `${plus && n > 0 ? '+' : ''}${n.toFixed(1)}%`;
+}
+
+function btChartSvg(bt){
+  const series = [
+    { name: 'Señales fuertes', data: (bt.strategies.fuertes || {}).equity || [], color: '#22c55e' },
+    { name: 'Mismo universo', data: (bt.benchmarks.universo_igual_peso || {}).equity || [], color: '#94a3b8' },
+    { name: 'S&P 500', data: (bt.benchmarks.sp500 || {}).equity || [], color: '#60a5fa' },
+  ].filter(s => s.data.length > 1);
+  if(!series.length) return '';
+  const W = 340, H = 160, P = 6;
+  const all = series.flatMap(s => s.data.filter(v => v !== null && Number.isFinite(v)));
+  const lo = Math.log(Math.max(1, Math.min(...all))), hi = Math.log(Math.max(...all));
+  const n = Math.max(...series.map(s => s.data.length));
+  const x = i => P + (i / Math.max(1, n - 1)) * (W - 2 * P);
+  const y = v => H - P - ((Math.log(Math.max(1, v)) - lo) / Math.max(1e-9, hi - lo)) * (H - 2 * P);
+  const paths = series.map(s => {
+    const d = s.data.map((v, i) => (v === null ? null : `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean).join(' ');
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.8"/>`;
+  }).join('');
+  const dates = bt.dates || [];
+  const legend = series.map(s => `<span style="color:${s.color};margin-right:10px">● ${esc(s.name)} ${s.data[s.data.length - 1] ? '(' + Math.round(s.data[s.data.length - 1]) + ')' : ''}</span>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:rgba(255,255,255,.02);border-radius:10px" role="img" aria-label="Evolución de 100 invertidos">${paths}</svg>
+    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-top:2px"><span>${esc(dates[0] || '')}</span><span>100 invertidos → hoy (escala log.)</span><span>${esc(dates[dates.length - 1] || '')}</span></div>
+    <div style="font-size:11px;margin-top:4px">${legend}</div>`;
+}
+
+function renderBacktestPanel(){
+  const host = $('backtestHost');
+  if(!host) return;
+  const bt = backtestData;
+  if(!bt){
+    host.innerHTML = `<div class="notice warn">⏳ <b>Prueba histórica pendiente.</b> Se calcula sola en GitHub (Actions → «Prueba histórica»). Mientras tanto la app recomienda <b>pesos reducidos</b> (un tercio de lo normal).</div>`;
+    return;
+  }
+  const v = bt.verdict || {};
+  const s = bt.strategies || {};
+  const b = bt.benchmarks || {};
+  const ev = (bt.events || {}).fuertes || {};
+  const row = (lbl, st, extra = '') => {
+    const x = (st && st.stats) || {};
+    return `<tr><td>${lbl}</td><td><b>${btFmtPct(x.cagr_pct)}</b></td><td>${btFmtPct(x.max_dd_pct, false)}</td><td>${btFmtPct(x.worst_12m_pct, false)}</td>${extra}</tr>`;
+  };
+  const code = btVerdictCode();
+  const cls = code === 'VALIDADA' ? 'good' : code === 'NO_VALIDADA' ? 'bad' : 'warn';
+  const sizing = Object.entries(BT_BASE_POS).filter(([k, v0]) => v0 > 0).map(([k, v0]) => {
+    const lbl = { ORO_PURO: '👑 ORO PURO', ENTRADA_YA: '🚨 ENTRAR YA', GANGA: '🏆 GANGA', MUY_BUENA: 'MUY BUENA' }[k] || k;
+    return `<tr><td>${lbl}</td><td><b>${Math.round(v0 * BT_SIZE_FACTOR[code] * 100) / 100}%</b></td></tr>`;
+  }).join('');
+  const recent = (bt.recent_strong_events || []).slice(0, 12).map(e =>
+    `<tr><td>${esc(e.month)}</td><td><b>${esc(e.ticker)}</b></td><td>${esc(e.tier)}</td><td>${btFmtPct(e.ret_12m_pct)}</td><td>${btFmtPct(e.excess_12m_vs_universe_pct)}</td></tr>`).join('');
+  const tbl = 'style="width:100%;border-collapse:collapse;font-size:12px" class="bt-tbl"';
+  host.innerHTML = `
+    <div class="notice ${cls}" style="margin:0 0 10px">${btVerdictPill(code)} <b>${esc(v.label || '')}</b><br>
+      <small>${esc((bt.period || {}).start || '')} → ${esc((bt.period || {}).end || '')} · ${(bt.universe || {}).with_prices || '—'} empresas de EE. UU. · Calculado ${esc(String(bt.generated_at || '').slice(0, 10))}</small></div>
+    ${btChartSvg(bt)}
+    <div class="eyebrow" style="margin:12px 0 4px">Rentabilidad anual · peor caída · peor año</div>
+    <table ${tbl}><tr style="color:var(--muted)"><td></td><td>Anual</td><td>Caída máx.</td><td>Peor 12m</td></tr>
+      ${row('🟢 Señales fuertes', s.fuertes)}
+      ${row('Amplia (+MUY BUENA)', s.amplia)}
+      ${row('Todas las oportunidades', s.todas)}
+      ${row('⚪ Mismo universo', b.universo_igual_peso)}
+      ${row('🔵 S&P 500', b.sp500)}
+      ${row('MSCI World', b.msci_world)}
+    </table>
+    <div class="eyebrow" style="margin:12px 0 4px">Qué pasó con cada señal fuerte (a 12 meses)</div>
+    <div class="mini4">
+      <div class="mcell"><span>Señales</span><b>${ev.n ?? '—'}</b></div>
+      <div class="mcell"><span>Baten al universo</span><b>${btFmtPct(ev.hit_rate_vs_universe_12m_pct, false)}</b></div>
+      <div class="mcell"><span>Exceso medio</span><b>${btFmtPct(ev.avg_excess_12m_vs_universe_pct)}</b></div>
+      <div class="mcell"><span>Pierden dinero</span><b>${btFmtPct(ev.loss_rate_12m_pct, false)}</b></div>
+    </div>
+    <div style="font-size:11.5px;color:var(--muted);margin-top:4px">Peor señal: ${btFmtPct(ev.worst_return_12m_pct)} · Mejor: ${btFmtPct(ev.best_return_12m_pct)} · Ventaja anual vs universo: ${btFmtPct((s.fuertes || {}).excess_vs_universe_pct_year)} (t = ${(s.fuertes || {}).excess_vs_universe_t ?? '—'})</div>
+    <div class="eyebrow" style="margin:12px 0 4px">Las 6 pruebas para fiarte</div>
+    <div style="font-size:12.5px;line-height:1.55">${(v.reasons || []).map(esc).join('<br>')}</div>
+    <div class="eyebrow" style="margin:12px 0 4px">Reglas de inversión según este resultado</div>
+    <table ${tbl}><tr style="color:var(--muted)"><td>Señal</td><td>Peso máx. por idea</td></tr>${sizing || '<tr><td colspan="2">0% — solo seguimiento</td></tr>'}</table>
+    <div style="font-size:11.5px;color:var(--muted);margin-top:4px">Todo lo de la app junto ≤ 20% de tu patrimonio invertido · ≤ 35% de eso en un sector · El resto, en tu cartera indexada.</div>
+    ${recent ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12.5px">Últimas señales fuertes del backtest</summary>
+      <table ${tbl}><tr style="color:var(--muted)"><td>Mes</td><td>Empresa</td><td>Señal</td><td>12m</td><td>vs univ.</td></tr>${recent}</table></details>` : ''}
+    <details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px">⚠️ Limitaciones (léelas)</summary>
+      <div style="font-size:12px;line-height:1.5;margin-top:6px">• ${(bt.limitations || []).map(esc).join('<br>• ')}</div></details>`;
 }
 
 function trendBadge(c){
@@ -4686,6 +4834,7 @@ function openModal(ticker, skipLiveRefresh = false){
       </div>
     ` : `<div class="notice warn">DCF estándar por FCF no aplicable a este negocio.</div>`}
 
+    ${maxPositionNotice(c)}
     <div class="tool-box">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <div class="eyebrow">Plan Operativo Trade Republic (100% EUR)</div>
@@ -6359,6 +6508,8 @@ function switchView(name){
 }
 
 function renderAll(){
+  try { renderBacktestBanner(); } catch(e){ console.warn('btBanner', e); }
+  if(activeView === 'hist'){ try { renderBacktestPanel(); } catch(e){ console.warn('btPanel', e); } }
   renderRadarView();
   if(activeView === 'map') renderMapView();
   if(activeView === 'favs') renderFavsView();
@@ -6397,12 +6548,14 @@ async function fetchData(showToast = false){
     const baseDir = buildDataBaseDir();
     const latestTarget = (remoteUrl && remoteUrl.split('?')[0].endsWith('.json')) ? remoteUrl : `${baseDir}latest-scan.json`;
 
-    const [daily, weekly, latest, hist] = await Promise.all([
+    const [daily, weekly, latest, hist, bt] = await Promise.all([
       fetchJSONSafe(`${baseDir}daily-scan.json`),
       fetchJSONSafe(`${baseDir}weekly-scan.json`),
       fetchJSONSafe(latestTarget),
-      fetchJSONSafe(`${baseDir}history.json`)
+      fetchJSONSafe(`${baseDir}history.json`),
+      fetchJSONSafe(`${baseDir}backtest.json`)
     ]);
+    backtestData = (bt && bt.verdict && bt.strategies) ? bt : null;
 
     datasets.daily = validScan(daily);
     datasets.weekly = validScan(weekly);
