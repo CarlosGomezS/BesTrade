@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-01T10:03:39.826195+00:00",
+  "updated_at": "2026-12-03T21:05:50.690494+00:00",
   "cooldown_days": 7.0,
   "retrigger_drop_pct": 5.0,
   "tickers": {
@@ -97,6 +97,34 @@
     "BUY:G": {
       "last_alert_at": "2026-12-01T10:03:39.826195+00:00",
       "last_alert_price": 45.24,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:RMD": {
+      "last_alert_at": "2026-12-03T21:05:50.690494+00:00",
+      "last_alert_price": 235.01,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:LOPE": {
+      "last_alert_at": "2026-12-03T21:05:50.690494+00:00",
+      "last_alert_price": 112.01,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:CPRT": {
+      "last_alert_at": "2026-12-03T21:05:50.690494+00:00",
+      "last_alert_price": 27.77,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:PAYX": {
+      "last_alert_at": "2026-12-03T21:05:50.690494+00:00",
+      "last_alert_price": 115.3,
       "currency": "USD",
       "tier": "COMPRAR",
       "count": 1
