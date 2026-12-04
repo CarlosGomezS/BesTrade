@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-03T21:05:50.690494+00:00",
+  "updated_at": "2026-12-04T10:46:35.856219+00:00",
   "cooldown_days": 7.0,
   "retrigger_drop_pct": 5.0,
   "tickers": {
@@ -125,6 +125,34 @@
     "BUY:PAYX": {
       "last_alert_at": "2026-12-03T21:05:50.690494+00:00",
       "last_alert_price": 115.3,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:RYA.IR": {
+      "last_alert_at": "2026-12-04T10:46:35.856219+00:00",
+      "last_alert_price": 25.2,
+      "currency": "EUR",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:NXT.L": {
+      "last_alert_at": "2026-12-04T10:46:35.856219+00:00",
+      "last_alert_price": 157.2,
+      "currency": "GBP",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:INFY": {
+      "last_alert_at": "2026-12-04T10:46:35.856219+00:00",
+      "last_alert_price": 12.84,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:HRMY": {
+      "last_alert_at": "2026-12-04T10:46:35.856219+00:00",
+      "last_alert_price": 35.83,
       "currency": "USD",
       "tier": "COMPRAR",
       "count": 1
