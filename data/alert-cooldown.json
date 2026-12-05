@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-04T10:46:35.856219+00:00",
+  "updated_at": "2026-12-05T03:02:30.562122+00:00",
   "cooldown_days": 7.0,
   "retrigger_drop_pct": 5.0,
   "tickers": {
@@ -153,6 +153,20 @@
     "BUY:HRMY": {
       "last_alert_at": "2026-12-04T10:46:35.856219+00:00",
       "last_alert_price": 35.83,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:AUTO.L": {
+      "last_alert_at": "2026-12-05T03:02:30.562122+00:00",
+      "last_alert_price": 5.55,
+      "currency": "GBP",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:EEFT": {
+      "last_alert_at": "2026-12-05T03:02:30.562122+00:00",
+      "last_alert_price": 70.1,
       "currency": "USD",
       "tier": "COMPRAR",
       "count": 1
