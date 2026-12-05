@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-05T03:02:30.562122+00:00",
+  "updated_at": "2026-12-05T16:57:09.523410+00:00",
   "cooldown_days": 7.0,
   "retrigger_drop_pct": 5.0,
   "tickers": {
@@ -168,6 +168,118 @@
       "last_alert_at": "2026-12-05T03:02:30.562122+00:00",
       "last_alert_price": 70.1,
       "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:RMD.AX": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 35.78,
+      "currency": "AUD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:CHKP": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 181.75,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:LRN": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 83.58,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:PDD": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 83.94,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:MONC.MI": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 39.54,
+      "currency": "EUR",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:XPEL": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 39.39,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:NEM.DE": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 55.3,
+      "currency": "EUR",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:WFRD": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 78.26,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:AYI": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 330.84,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:LAUR": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 33.78,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:GNTX": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 20.49,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:BRC": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 76.6,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:HRB": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 49.08,
+      "currency": "USD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:JBH.AX": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 74.87,
+      "currency": "AUD",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:PNDORA.CO": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 921.6,
+      "currency": "DKK",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:RMV.L": {
+      "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
+      "last_alert_price": 5.5,
+      "currency": "GBP",
       "tier": "COMPRAR",
       "count": 1
     }
