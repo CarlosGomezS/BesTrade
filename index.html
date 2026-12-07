@@ -1134,6 +1134,155 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
 }
 .fcm-token-box.show{display:block}
 </style>
+<style id="lightThemeCss" media="not all"></style>
+<script>
+/* ===================== TEMA: Automático (sistema) / Claro / Oscuro =====================
+   El diseño base es oscuro. El tema claro se GENERA en el arranque a partir del CSS oscuro
+   (textos claros -> oscuros, fondos negros -> claros, acentos intactos), así siempre está al día. */
+(function(){
+  var KEY = 'cocodriloApp.theme';
+  var TEXT_PROP = /^(color|fill|stroke|caret-color|-webkit-text-fill-color|text-decoration-color|outline-color|column-rule-color)$/;
+  var SHADOW_PROP = /^(box-shadow|text-shadow|filter|-webkit-box-shadow|drop-shadow)$/;
+  function clamp(x){ return Math.max(0, Math.min(1, x)); }
+  function parse(tok){
+    var m;
+    if(tok.charAt(0) === '#'){
+      var h = tok.slice(1);
+      if(h.length === 3 || h.length === 4) h = h.split('').map(function(c){ return c + c; }).join('');
+      if(h.length !== 6 && h.length !== 8) return null;
+      return { r: parseInt(h.slice(0,2),16), g: parseInt(h.slice(2,4),16), b: parseInt(h.slice(4,6),16),
+               a: h.length === 8 ? parseInt(h.slice(6,8),16) / 255 : 1 };
+    }
+    m = tok.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)/);
+    if(!m) return null;
+    return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+  }
+  function toHsl(c){
+    var r = c.r/255, g = c.g/255, b = c.b/255, mx = Math.max(r,g,b), mn = Math.min(r,g,b), l = (mx+mn)/2, h = 0, s = 0, d = mx-mn;
+    if(d){ s = l > .5 ? d/(2-mx-mn) : d/(mx+mn);
+      h = mx === r ? (g-b)/d + (g<b?6:0) : mx === g ? (b-r)/d + 2 : (r-g)/d + 4; h /= 6; }
+    return { h: h, s: s, l: l };
+  }
+  function fromHsl(h, s, l){
+    function f(p, q, t){ if(t<0) t+=1; if(t>1) t-=1; if(t<1/6) return p+(q-p)*6*t; if(t<1/2) return q; if(t<2/3) return p+(q-p)*(2/3-t)*6; return p; }
+    if(!s){ var v = Math.round(l*255); return [v,v,v]; }
+    var q = l < .5 ? l*(1+s) : l+s-l*s, p = 2*l-q;
+    return [Math.round(f(p,q,h+1/3)*255), Math.round(f(p,q,h)*255), Math.round(f(p,q,h-1/3)*255)];
+  }
+  function fmt(rgb, a){
+    if(a < 1) return 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + (+a.toFixed(3)) + ')';
+    return '#' + rgb.map(function(v){ return ('0' + v.toString(16)).slice(-2); }).join('');
+  }
+  function mapColor(tok, prop){
+    var c = parse(tok);
+    if(!c) return tok;
+    var x = toHsl(c), l = x.l, a = c.a;
+    if(TEXT_PROP.test(prop)){
+      if(l <= .55) return tok;
+      var yellow = x.h > .09 && x.h < .19;
+      l = x.s > .3 ? (yellow ? .27 : .34) : clamp(.13 + (1 - x.l) * .55);   // texto claro -> oscuro (mantiene jerarquía)
+    } else if(SHADOW_PROP.test(prop)){
+      if(l < .2) a = a * .22;                                      // sombras negras -> suaves
+      else if(l > .9) a = a * .6;
+      else return tok;
+    } else {
+      if(l < .2) l = clamp(1 - l * .6);                            // fondos/bordes oscuros -> claros
+      else if(l > .9 && a < .5) l = .12;                           // velos blancos translúcidos -> velos oscuros
+      else return tok;
+    }
+    return fmt(fromHsl(x.h, x.s, l), a);
+  }
+  function strongBg(body){
+    // ¿La regla pinta un fondo de color fuerte (botón azul, rojo...)? Entonces su texto blanco se queda blanco.
+    var m = body.match(/background(?:-color|-image)?\s*:\s*([^;]+)/i);
+    if(!m) return false;
+    var toks = m[1].match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g) || [];
+    for(var i = 0; i < toks.length; i++){
+      var c = parse(toks[i]); if(!c || c.a < .7) continue;
+      var x = toHsl(c); if(x.s > .4 && x.l > .25 && x.l < .72) return true;
+    }
+    return false;
+  }
+  function mapDecls(body){
+    var keepText = strongBg(body);
+    return body.replace(/(^|[;{\s])(--[\w-]+|[a-zA-Z-]+)\s*:\s*([^;{}]+)/g, function(all, pre, prop, val){
+      if(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(val)) return all;
+      var p = prop.toLowerCase();
+      if(keepText && TEXT_PROP.test(p)) return all;
+      var v = val.replace(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g, function(t){ return mapColor(t, p); });
+      return pre + prop + ':' + v;
+    });
+  }
+  function buildLightCss(src){
+    // Cada bloque { ... } más interno es una regla: se transforma con su contexto (fondo fuerte o no)
+    var out = src.replace(/\{([^{}]*)\}/g, function(all, body){ return '{' + mapDecls(body) + '}'; });
+    return out + '\n' + [
+      ':root{--bg:#f4f6fb;--bg2:#eef1f7;--surface:#ffffff;--surface-2:#f1f4f9;--surface-solid:#ffffff;',
+      '--glass-strong:rgba(255,255,255,.92);--line:rgba(15,23,42,.09);--line2:rgba(15,23,42,.16);--line-bright:rgba(37,99,235,.5);',
+      '--text:#0f172a;--text2:#334155;--muted:#5b6678;--accent:#2563eb;--accent-deep:#1d4ed8;--accent-soft:#2563eb;',
+      '--accentBg:rgba(37,99,235,.10);--emerald:#16a34a;--emerald-2:#15803d;--emeraldBg:rgba(22,163,74,.11);',
+      '--gold:#b45309;--goldBg:rgba(234,179,8,.16);--red:#e11d48;--redBg:rgba(225,29,72,.10);--blue:#2563eb;',
+      '--blueBg:rgba(37,99,235,.10);--violet:#4f46e5;--violetBg:rgba(79,70,229,.10);',
+      '--shadow-card:0 6px 20px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.6);',
+      '--shadow-soft:0 4px 12px rgba(15,23,42,.06),inset 0 1px 0 rgba(255,255,255,.5)}',
+      'html{color-scheme:light}',
+      'body{background:radial-gradient(620px 320px at 50% -10%,rgba(37,99,235,.08),transparent 66%),var(--bg)!important}',
+      /* colores escritos directamente en el HTML que genera la app */
+      '[style*="color:#ffffff"],[style*="color:#fff;"],[style*="color:#f8fafc"]{color:var(--text)!important}',
+      '[style*="color:#93c5fd"],[style*="color:#60a5fa"],[style*="color:#bfdbfe"],[style*="color:#dbeafe"]{color:#1d4ed8!important}',
+      '[style*="color:#4ade80"],[style*="color:#86efac"]{color:#15803d!important}',
+      '[style*="color:#fde047"],[style*="color:#fde68a"]{color:#a16207!important}',
+      '[style*="color:#fda4af"],[style*="color:#fecdd3"]{color:#be123c!important}',
+      '[style*="color:#cbd5e1"],[style*="color:#cce0d2"],[style*="color:#e2e8f0"]{color:#334155!important}',
+      '[style*="background:#040907"]{background:#f8fafc!important}',
+      'svg [fill="#f8fafc"]{fill:#0f172a}'
+    ].join('\n');
+  }
+  function current(){
+    try { var v = localStorage.getItem(KEY); if(v === 'light' || v === 'dark' || v === 'auto') return v; } catch(e) {}
+    return 'auto';
+  }
+  var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  function isLight(mode){ return mode === 'light' || (mode === 'auto' && mq && mq.matches); }
+  function apply(mode){
+    var el = document.getElementById('lightThemeCss');
+    if(el && !el.textContent){
+      var base = document.querySelector('style');
+      el.textContent = buildLightCss(base ? base.textContent : '');
+    }
+    if(el) el.media = mode === 'light' ? 'all' : mode === 'dark' ? 'not all' : '(prefers-color-scheme: light)';
+    var light = isLight(mode);
+    document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+    document.documentElement.setAttribute('data-theme-mode', mode);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if(meta) meta.setAttribute('content', light ? '#f4f6fb' : '#000000');
+    var ICON = { auto: '🌓', light: '☀️', dark: '🌙' }, LBL = { auto: 'Automático (sistema)', light: 'Claro', dark: 'Oscuro' };
+    var b = document.getElementById('themeBtn');
+    if(b){ b.textContent = ICON[mode]; b.title = 'Tema: ' + LBL[mode] + ' (toca para cambiar)'; }
+    var btns = document.querySelectorAll('[data-theme-set]');
+    for(var i = 0; i < btns.length; i++){ btns[i].classList.toggle('primary', btns[i].getAttribute('data-theme-set') === mode); }
+  }
+  window.cocoTheme = {
+    get: current,
+    set: function(mode){ try { localStorage.setItem(KEY, mode); } catch(e) {} apply(mode); },
+    cycle: function(){ var order = ['auto','light','dark']; var n = order[(order.indexOf(current()) + 1) % 3]; this.set(n); return n; },
+    build: buildLightCss, map: mapColor
+  };
+  apply(current());
+  if(mq){ var onChange = function(){ apply(current()); }; if(mq.addEventListener) mq.addEventListener('change', onChange); else if(mq.addListener) mq.addListener(onChange); }
+  document.addEventListener('DOMContentLoaded', function(){
+    apply(current());
+    var b = document.getElementById('themeBtn');
+    if(b) b.addEventListener('click', function(){
+      var n = window.cocoTheme.cycle();
+      var LBL = { auto: 'Automático: sigue al sistema', light: 'Modo claro', dark: 'Modo oscuro' };
+      if(typeof window.toast === 'function') window.toast(LBL[n]);
+    });
+    var btns = document.querySelectorAll('[data-theme-set]');
+    for(var i = 0; i < btns.length; i++){ btns[i].addEventListener('click', function(){ window.cocoTheme.set(this.getAttribute('data-theme-set')); }); }
+  });
+})();
+</script>
 </head>
 <body>
 
@@ -1149,6 +1298,7 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
     <div class="appbar-right">
       <button class="cloud-pill" id="cloudPill" title="Estado de sincronización con BesTrade-DB">☁️ Local</button>
       <span class="live-pill" id="modeBadge"><i class="dot"></i> Demo</span>
+      <button class="icon-btn" id="themeBtn" title="Tema" aria-label="Cambiar tema claro u oscuro">🌓</button>
       <button class="icon-btn" id="refreshBtn" title="Actualizar datos">↻</button>
     </div>
   </div>
@@ -1487,6 +1637,16 @@ details.collap-panel[open] .collap-chev{transform:rotate(180deg)}
 
   <!-- VIEW 5: MÉTODO Y CONEXIÓN -->
   <section class="view" id="view-app">
+    <div class="panel" id="themePanel">
+      <div class="eyebrow">Apariencia</div>
+      <h3 style="margin:4px 0 6px">Tema de la app</h3>
+      <p style="margin:0 0 8px;font-size:12.5px;color:var(--muted)">«Automático» usa el modo claro u oscuro de tu móvil y cambia solo cuando cambie el sistema.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn sm" data-theme-set="auto" style="flex:1">🌓 Automático</button>
+        <button class="btn sm" data-theme-set="light" style="flex:1">☀️ Claro</button>
+        <button class="btn sm" data-theme-set="dark" style="flex:1">🌙 Oscuro</button>
+      </div>
+    </div>
     <div class="panel" id="ghControlPanel">
       <div class="eyebrow">Workflows + Base de Datos Privada en GitHub</div>
       <h3 style="margin:4px 0 6px">Conexión GitHub</h3>
@@ -3062,7 +3222,7 @@ function renderBacktestPanel(){
   if(!host) return;
   const bt = backtestData;
   if(!bt){
-    host.innerHTML = `<div class="notice warn">⏳ <b>Prueba histórica pendiente.</b> Se calcula sola en GitHub (Actions → «Prueba histórica»). Mientras tanto la app recomienda <b>pesos reducidos</b> (un tercio de lo normal).</div>`;
+    host.innerHTML = `<div class="notice warn">⏳ <b>Prueba histórica pendiente.</b> Se calcula sola en GitHub (Actions → «Prueba histórica»). Mientras tanto la app recomienda <b>pesos reducidos</b> (la mitad de lo normal).</div>`;
     return;
   }
   const v = bt.verdict || {};
@@ -4342,7 +4502,7 @@ function renderFavsView(){
     const pct = Math.min(100, Math.round((cashPot / 480) * 100));
     if(potBar) potBar.style.width = `${pct}%`;
     potMsg.innerHTML = cashPot >= 400
-      ? `🟢 <b>Munición lista (${pct}%):</b> tienes <b>${cashPot.toFixed(0)} €</b> preparados para entrar cuando salte una señal <b>👑 ORO PURO</b>.`
+      ? `🟢 <b>Munición lista (${pct}%):</b> tienes <b>${cashPot.toFixed(0)} €</b> preparados para entrar cuando salte un <b>🏰 COMPRAR</b>.`
       : `🟡 Llevas <b>${cashPot.toFixed(0)} €</b> (${pct}% del objetivo de 480 € / 6 meses). Mantén disciplina sin prisas.`;
   }
 
@@ -4465,7 +4625,7 @@ function renderHistoryView(){
     $('hWinRate').textContent = '—'; $('hAvgRet').textContent = '—';
     alphaBox.innerHTML = '';
     if(audHost) audHost.innerHTML = '<div class="empty" style="padding:14px">Sin historial suficiente para auditar todavía.</div>';
-    host.innerHTML = `<div class="empty">El diario se empezará a rellenar automáticamente cuando salte una <b>👑 ORO PURO</b>, <b>🚨 ENTRAR YA</b> o <b>🏆 GANGA</b>.</div>`;
+    host.innerHTML = `<div class="empty">El diario se empezará a rellenar automáticamente cuando salte un <b>🏰 COMPRAR</b> del método Buffett.</div>`;
     return;
   }
 
