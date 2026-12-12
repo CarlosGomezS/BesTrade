@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-12T11:18:24.199592+00:00",
+  "updated_at": "2026-12-12T23:46:48.139776+00:00",
   "entries": [
     {
       "ticker": "RMV.L",
@@ -59,18 +59,18 @@
         "msci_world_pct": -2.3,
         "msci_world_eur_pct": -1.8,
         "msci_world_symbol": "URTH",
-        "alpha_msci_eur_pp": 10172.6,
+        "alpha_msci_eur_pp": 4.6,
         "currency_base": "EUR",
         "methodology": "price_plus_cash_dividends_eur_homogenized",
         "benchmark_as_of": "2026-12-12"
       },
       "status": "ACTIVA",
-      "last_price": 564.6,
-      "last_price_eur": 677.14,
-      "price_return_pct": 10165.5,
-      "return_pct": 10165.5,
-      "price_return_eur_pct": 10170.8,
-      "return_eur_pct": 10170.8,
+      "last_price": 5.65,
+      "last_price_eur": 6.78,
+      "price_return_pct": 2.7,
+      "return_pct": 2.7,
+      "price_return_eur_pct": 2.8,
+      "return_eur_pct": 2.8,
       "fx_status": "OK",
       "max_drawdown_after_alert_pct": 0.0,
       "max_gain_after_alert_pct": 10449.1,
@@ -79,7 +79,7 @@
       "fx_alert_to_eur": 1.1987,
       "fx_last_to_eur": 1.19932,
       "fx_impact_pct": 0.1,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "PNDORA.CO",
@@ -159,7 +159,7 @@
       "fx_alert_to_eur": 0.133807,
       "fx_last_to_eur": 0.133768,
       "fx_impact_pct": -0.0,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "JBH.AX",
@@ -239,7 +239,7 @@
       "fx_alert_to_eur": 0.61221,
       "fx_last_to_eur": 0.60326,
       "fx_impact_pct": -1.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "HRB",
@@ -319,7 +319,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "BRC",
@@ -395,11 +395,11 @@
       "max_drawdown_after_alert_pct": -5.0,
       "max_gain_after_alert_pct": 12.2,
       "last_checked": "2026-12-12",
-      "current_status": "COMPRAR",
+      "current_status": "DESCARTADA",
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "GNTX",
@@ -479,7 +479,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "LAUR",
@@ -559,7 +559,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "AYI",
@@ -639,7 +639,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "WFRD",
@@ -719,7 +719,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "NEM.DE",
@@ -799,7 +799,7 @@
       "fx_alert_to_eur": 1.0,
       "fx_last_to_eur": 1.0,
       "fx_impact_pct": 0.0,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "XPEL",
@@ -879,7 +879,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "MONC.MI",
@@ -959,7 +959,7 @@
       "fx_alert_to_eur": 1.0,
       "fx_last_to_eur": 1.0,
       "fx_impact_pct": 0.0,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "PDD",
@@ -1039,7 +1039,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "LRN",
@@ -1119,7 +1119,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "CHKP",
@@ -1199,7 +1199,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "RMD.AX",
@@ -1279,7 +1279,7 @@
       "fx_alert_to_eur": 0.61221,
       "fx_last_to_eur": 0.60326,
       "fx_impact_pct": -1.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "EEFT",
@@ -1359,7 +1359,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "AUTO.L",
@@ -1419,18 +1419,18 @@
         "msci_world_pct": -2.3,
         "msci_world_eur_pct": -1.8,
         "msci_world_symbol": "URTH",
-        "alpha_msci_eur_pp": 10184.6,
+        "alpha_msci_eur_pp": 4.6,
         "currency_base": "EUR",
         "methodology": "price_plus_cash_dividends_eur_homogenized",
         "benchmark_as_of": "2026-12-12"
       },
       "status": "ACTIVA",
-      "last_price": 570.4,
-      "last_price_eur": 684.09,
-      "price_return_pct": 10177.5,
-      "return_pct": 10177.5,
-      "price_return_eur_pct": 10182.8,
-      "return_eur_pct": 10182.8,
+      "last_price": 5.7,
+      "last_price_eur": 6.84,
+      "price_return_pct": 2.7,
+      "return_pct": 2.7,
+      "price_return_eur_pct": 2.8,
+      "return_eur_pct": 2.8,
       "fx_status": "OK",
       "max_drawdown_after_alert_pct": 0.0,
       "max_gain_after_alert_pct": 10415.3,
@@ -1439,7 +1439,7 @@
       "fx_alert_to_eur": 1.1987,
       "fx_last_to_eur": 1.19932,
       "fx_impact_pct": 0.1,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "HRMY",
@@ -1519,7 +1519,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "INFY",
@@ -1599,7 +1599,7 @@
       "fx_alert_to_eur": 0.9248,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.5,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "NXT.L",
@@ -1659,18 +1659,18 @@
         "msci_world_pct": -3.1,
         "msci_world_eur_pct": -2.6,
         "msci_world_symbol": "URTH",
-        "alpha_msci_eur_pp": 9834.6,
+        "alpha_msci_eur_pp": 1.9,
         "currency_base": "EUR",
         "methodology": "price_plus_cash_dividends_eur_homogenized",
         "benchmark_as_of": "2026-12-12"
       },
       "status": "ACTIVA",
-      "last_price": 15605.0,
-      "last_price_eur": 18715.39,
-      "price_return_pct": 9826.8,
-      "return_pct": 9826.8,
-      "price_return_eur_pct": 9832.0,
-      "return_eur_pct": 9832.0,
+      "last_price": 156.05,
+      "last_price_eur": 187.15,
+      "price_return_pct": -0.7,
+      "return_pct": -0.7,
+      "price_return_eur_pct": -0.7,
+      "return_eur_pct": -0.7,
       "fx_status": "OK",
       "max_drawdown_after_alert_pct": 0.0,
       "max_gain_after_alert_pct": 9995.4,
@@ -1679,7 +1679,7 @@
       "fx_alert_to_eur": 1.1987,
       "fx_last_to_eur": 1.19932,
       "fx_impact_pct": 0.1,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "RYA.IR",
@@ -1759,7 +1759,7 @@
       "fx_alert_to_eur": 1.0,
       "fx_last_to_eur": 1.0,
       "fx_impact_pct": 0.0,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "PAYX",
@@ -1839,7 +1839,7 @@
       "fx_alert_to_eur": 0.92216,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.8,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "CPRT",
@@ -1919,7 +1919,7 @@
       "fx_alert_to_eur": 0.92216,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.8,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "LOPE",
@@ -1999,7 +1999,7 @@
       "fx_alert_to_eur": 0.92216,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.8,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "RMD",
@@ -2079,7 +2079,7 @@
       "fx_alert_to_eur": 0.92216,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 0.8,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "G",
@@ -2159,7 +2159,7 @@
       "fx_alert_to_eur": 0.91887,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 1.1,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "GRBK",
@@ -2239,7 +2239,7 @@
       "fx_alert_to_eur": 0.91887,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 1.1,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "IT",
@@ -2319,7 +2319,7 @@
       "fx_alert_to_eur": 0.91464,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 1.6,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "TEL",
@@ -2399,7 +2399,7 @@
       "fx_alert_to_eur": 0.91464,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 1.6,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "ZTS",
@@ -2479,7 +2479,7 @@
       "fx_alert_to_eur": 0.91464,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 1.6,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "INTU",
@@ -2559,7 +2559,7 @@
       "fx_alert_to_eur": 0.91464,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 1.6,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "EVO.ST",
@@ -2639,7 +2639,7 @@
       "fx_alert_to_eur": 0.089078,
       "fx_last_to_eur": 0.088516,
       "fx_impact_pct": -0.6,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "LULU",
@@ -2719,7 +2719,7 @@
       "fx_alert_to_eur": 0.91464,
       "fx_last_to_eur": 0.9292,
       "fx_impact_pct": 1.6,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00"
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00"
     },
     {
       "ticker": "NTES",
@@ -2765,7 +2765,7 @@
       "last_checked": "2026-12-12",
       "current_status": "OPORTUNIDAD",
       "price_return_pct": 3.2,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00",
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -2828,7 +2828,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": -2.2,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00",
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -2891,7 +2891,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": -4.4,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00",
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -2954,7 +2954,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": 6.2,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00",
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -3017,7 +3017,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": -11.0,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00",
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
@@ -3080,7 +3080,7 @@
       },
       "status": "ACTIVA",
       "price_return_pct": -11.2,
-      "last_checked_at": "2026-12-12T11:18:24.199592+00:00",
+      "last_checked_at": "2026-12-12T23:46:48.139776+00:00",
       "milestone_dates": {
         "d30": null,
         "d90": null,
