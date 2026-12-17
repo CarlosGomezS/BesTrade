@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-05T16:57:09.523410+00:00",
+  "updated_at": "2026-12-17T01:54:48.314493+00:00",
   "cooldown_days": 7.0,
   "retrigger_drop_pct": 5.0,
   "tickers": {
@@ -280,6 +280,13 @@
       "last_alert_at": "2026-12-05T16:57:09.523410+00:00",
       "last_alert_price": 5.5,
       "currency": "GBP",
+      "tier": "COMPRAR",
+      "count": 1
+    },
+    "BUY:JKHY": {
+      "last_alert_at": "2026-12-17T01:54:48.314493+00:00",
+      "last_alert_price": 148.45,
+      "currency": "USD",
       "tier": "COMPRAR",
       "count": 1
     }
